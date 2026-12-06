@@ -1,0 +1,15 @@
+// VI Menu: the module list. Each vi_*.hpp registers its pages with vmenu::register_page / register_main /
+// register_tick from inline static initialisers (see vmenu.hpp "VI Menu modules" for the id ranges).
+// SPDX-License-Identifier: GPL-3.0-or-later
+#pragma once
+#include "vmenu.hpp"
+#include "natives_any.hpp"
+#if __has_include("vi_self.hpp")
+#include "vi_self.hpp"
+#endif
+#if __has_include("vi_vehicle.hpp")
+#include "vi_vehicle.hpp"
+#endif
+#if __has_include("vi_world.hpp")
+#include "vi_world.hpp"
+#endif

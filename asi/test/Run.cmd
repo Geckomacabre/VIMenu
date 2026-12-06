@@ -1,0 +1,30 @@
+@echo off
+rem Builds and runs the offline check of vimenu.asi (no game): asi\test\harness.cpp. Needs build\vimenu.asi (asi\Build.cmd)
+rem and a ScriptHookVI.dll: the first argument, or the VIMENU_SHVI environment variable.
+setlocal
+set SHVI=%~1
+if "%SHVI%"=="" set SHVI=%VIMENU_SHVI%
+if "%SHVI%"=="" (
+    echo Run.cmd: give the path of a ScriptHookVI.dll, or set VIMENU_SHVI
+    exit /b 2
+)
+call "C:\Program Files\Microsoft Visual Studio\2022\Community\VC\Auxiliary\Build\vcvars64.bat" >nul
+if errorlevel 1 exit /b 1
+pushd "%~dp0..\.." || exit /b 1
+if not exist build\test mkdir build\test
+cl /nologo /W4 /O2 /EHsc /MT /std:c++17 /utf-8 /bigobj /DNOMINMAX /Fobuild\test\ asi\test\harness.cpp /link /out:build\test\harness.exe
+if errorlevel 1 (popd & exit /b 1)
+rem A copy of the plugin in a folder of its own: its ini and files land there, not beside the real one.
+if exist build\test\run rmdir /s /q build\test\run
+mkdir build\test\run
+copy /y build\vimenu.asi build\test\run\vimenu.asi >nul
+build\test\harness.exe "%SHVI%" build\test\run\vimenu.asi
+set code=%errorlevel%
+cl /nologo /W4 /EHsc /MT /std:c++17 /DNOMINMAX /Fobuild\test\ asi\test\ini_test.cpp /link /out:build\test\ini_test.exe
+if errorlevel 1 (popd & exit /b 1)
+pushd build\test\run
+..\ini_test.exe
+if errorlevel 1 set code=1
+popd
+popd
+exit /b %code%

@@ -1,0 +1,6 @@
+build/
+*.exp
+*.lib
+*.obj
+# Game-derived data kept on your own machine: map places and vehicle look recipes.
+vi_vehicle_data.hpp

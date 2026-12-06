@@ -1,0 +1,1910 @@
+// VI Menu module: VEHICLES / GARAGE / TELEPORT, laid out like vMenu (tomgrobbe/vMenu, GPL-3.0): "Vehicle Related Options"
+// (Vehicle Options with its submenus, Vehicle Spawner, Saved Vehicles, Personal Vehicle) and "Teleport Options".
+// Ideas from vMenu, gta6-menu-base (which natives work on this title) and VIMenu; all code our own.
+// SPDX-License-Identifier: GPL-3.0-or-later
+//
+// Natives only through the host channel. Slot rules of this title: an entity and a vector take two slots each, floats
+// sit in a slot's low 32 bits, models are 64-bit ids. Natives from natives.hpp (slot counts confirmed from the game's
+// scripts, argument values copied from real call sites) run without Experimental; natives from natives_more.hpp
+// (slot counts derived, source "derived") and guessed argument values only run with Experimental on. The guard is in
+// fire()/ask() themselves, so a toggle left on stops calling a derived native when Experimental goes off.
+// Not offered (no native on this build): plate text/style, mod kits/upgrade slots, liveries, wheel type/rims, stance,
+// xenon/headlight colour, tyre smoke, turbulence, radio, blips, horn tunes, torque multiplier.
+// GET_CLOSEST_VEHICLE is not used (flags 70 froze the game); GET_PED_NEARBY_VEHICLES writes a VM array (not used).
+//
+// Page ids 400-699 (vmenu.hpp "VI Menu modules").
+#pragma once
+#include <algorithm>
+#include <cmath>
+#include <cstddef>
+#include <cstdio>
+#include <cstdlib>
+#include <cstring>
+#include <deque>
+#include <functional>
+#include <map>
+#include <string>
+#include <utility>
+#include <vector>
+#include "vmenu.hpp"
+#include "natives_any.hpp"
+// The map's places and the vehicle look recipes: game-derived, so not in the public source. Without the file the
+// Map categories and the look lists are left out.
+#if __has_include("vi_vehicle_data.hpp")
+#include "vi_vehicle_data.hpp"
+#define VI_HAVE_VEHICLE_DATA 1
+#else
+#define VI_HAVE_VEHICLE_DATA 0
+namespace vx::vi::vehicle::data {
+struct place { const char *category; const char *name; float x, y, z; };
+inline constexpr const char *place_categories[] = {""};
+inline constexpr place places[] = {{"", "", 0, 0, 0}};
+struct recipe { const char *group; const char *label; const char *name; };
+inline constexpr const char *recipe_groups[] = {""};
+inline constexpr recipe recipes[] = {{"", "", ""}};
+} // namespace vx::vi::vehicle::data
+#endif
+
+namespace vx::vi::vehicle {
+
+namespace vm = vx::vmenu;
+namespace tn = vx::trainer;
+using tn::f32;
+using tn::vec;
+using vm::item;
+
+// ---------------------------------------------------------------- page ids
+
+enum page : int {
+    P_VRO = 400, P_VOPT = 401, P_MODS = 402, P_COLOURS = 403, P_LIVERIES = 404, P_EXTRAS = 405, P_NEON = 406,
+    P_LIGHTS = 407, P_WHEELS = 408, P_PLATE = 409, P_DOORS = 410, P_WINDOWS = 411, P_GOD = 412, P_ENGINE = 413,
+    P_HANDLING = 414, P_DAMAGE = 415,
+    P_SPAWNER = 420, P_SPAWN_CATS = 421, P_SPAWN_LIST = 422, P_SPAWN_NAME = 423,
+    P_SAVED = 430, P_SAVED_CAT = 431, P_SAVED_VEH = 432,
+    P_PV = 440, P_PV_DOORS = 441, P_PV_WINDOWS = 442,
+    P_TP = 500, P_TP_COORDS = 501, P_TP_CATS = 502, P_TP_CAT = 503, P_TP_DEL_CAT = 506, P_TP_DEL_POS = 507,
+    P_TP_DEL_POS_IN = 508, P_TP_SEARCH = 509,
+    P_TEXT = 600,
+};
+
+// ---------------------------------------------------------------- natives through the channel
+
+inline const nat::native *nat_of(const char *name) {
+    static std::map<std::string, const nat::native *> cache;
+    auto it = cache.find(name);
+    if (it != cache.end()) return it->second;
+    const nat::native *n = nat::find_any(name);
+    cache[name] = n;
+    return n;
+}
+inline bool derived(const nat::native *n) { return n && n->source && std::strcmp(n->source, "derived") == 0; }
+inline bool exp_on() { return tn::g_m.experimental; }
+// Whether a native can be called now (known, and Experimental on for derived ones).
+inline bool usable(const char *name) {
+    const nat::native *n = nat_of(name);
+    return n && (!derived(n) || exp_on());
+}
+inline bool fire_n(const nat::native *n, const std::vector<uint64_t> &a, bool needs_exp) {
+    if (!n || a.size() != n->argc) return false;
+    if ((needs_exp || derived(n)) && !exp_on()) return false;
+    if (tn::g_ch.fire(n, a)) return true;
+    // All slots busy (bursts: car switch with god mode on): sent later by the base's queue.
+    if (tn::g_queue.size() < 256) tn::g_queue.push_back({n, a});
+    return true;
+}
+inline bool fire(const char *name, const std::vector<uint64_t> &a, bool needs_exp = false) {
+    return fire_n(nat_of(name), a, needs_exp);
+}
+
+// A call whose results are wanted: done(ok, rets) runs once it ran (rets are zero when it failed).
+using done_fn = std::function<void(bool, const uint64_t *)>;
+struct pending { int slot; done_fn done; };
+inline std::vector<pending> g_asks;
+inline bool ask_n(const nat::native *n, const std::vector<uint64_t> &a, done_fn done, bool needs_exp = false) {
+    static const uint64_t zero[4] = {0, 0, 0, 0};
+    const bool ok = n && a.size() == n->argc && !((needs_exp || derived(n)) && !exp_on());
+    const int s = ok ? tn::g_ch.post(n, a) : -1;
+    if (s < 0) {
+        if (done) done(false, zero);
+        return false;
+    }
+    g_asks.push_back({s, std::move(done)});
+    return true;
+}
+inline bool ask(const char *name, const std::vector<uint64_t> &a, done_fn done, bool needs_exp = false) {
+    return ask_n(nat_of(name), a, std::move(done), needs_exp);
+}
+inline void asks_tick() {
+    for (size_t i = 0; i < g_asks.size();) {
+        const uint32_t st = tn::g_ch.state(g_asks[i].slot);
+        if (st != tr::DONE && st != tr::FAILED) { ++i; continue; }
+        uint64_t r[4] = {0, 0, 0, 0};
+        if (st == tr::DONE)
+            for (int k = 0; k < 4; ++k) r[k] = tn::g_ch.rets(g_asks[i].slot)[k];
+        tn::g_ch.free(g_asks[i].slot);
+        done_fn d = std::move(g_asks[i].done);
+        g_asks.erase(g_asks.begin() + static_cast<std::ptrdiff_t>(i));
+        if (d) d(st == tr::DONE, r);
+    }
+}
+
+// ---------------------------------------------------------------- entities, notes, keys
+
+struct ent {
+    uint64_t a = 0, b = 0;
+    bool ok() const { return (a | b) != 0; }
+    bool operator==(const ent &o) const { return a == o.a && b == o.b; }
+    bool operator!=(const ent &o) const { return !(*this == o); }
+};
+inline ent me() { return {tn::g_me.ped[0], tn::g_me.ped[1]}; }
+inline ent car() { return tn::g_me.in_vehicle ? ent{tn::g_me.veh[0], tn::g_me.veh[1]} : ent{}; }
+inline bool have() { return tn::g_me.have; }
+inline bool in_car() { return tn::g_me.have && tn::g_me.in_vehicle; }
+inline uint64_t i64(int v) { return static_cast<uint64_t>(static_cast<int64_t>(v)); }
+inline uint64_t b64(bool v) { return v ? 1ull : 0ull; }
+inline std::vector<uint64_t> with_vec(std::vector<uint64_t> a, vec v) { tn::pack(a, v); return a; }
+
+inline std::string g_note;
+inline DWORD g_note_at = 0;
+inline void note(std::string s) { g_note = std::move(s); g_note_at = GetTickCount(); }
+// Always one row (a row appearing and going would move the selection).
+inline void status_item(std::vector<item> &v) {
+    const bool fresh = !g_note.empty() && GetTickCount() - g_note_at < 10000;
+    v.push_back(vm::button("Status: " + (fresh ? g_note : std::string("-")), "", {}, false));
+}
+
+// Press-again confirmation (vMenu asks before destructive actions).
+inline std::string g_confirm;
+inline DWORD g_confirm_until = 0;
+inline bool confirmed(const std::string &key) {
+    const DWORD now = GetTickCount();
+    if (g_confirm == key && now < g_confirm_until) { g_confirm.clear(); return true; }
+    g_confirm = key;
+    g_confirm_until = now + 4000;
+    return false;
+}
+inline std::string confirm_label(const std::string &key, const std::string &label) {
+    return g_confirm == key && GetTickCount() < g_confirm_until ? "Press again to confirm: " + label : label;
+}
+
+inline bool foreground() {
+    DWORD pid = 0;
+    GetWindowThreadProcessId(GetForegroundWindow(), &pid);
+    return pid == GetCurrentProcessId();
+}
+inline bool key_down(int vk) { return (GetAsyncKeyState(vk) & 0x8000) != 0; }
+// Keys the game should see as controls: only while the menu is closed and the game has the focus.
+inline bool play_keys() { return !vm::g.open && foreground(); }
+
+inline void open_page(int id) {
+    if (id >= 0 && id < 2048) vm::g.sel[id] = vm::g.top[id] = 0;
+    vm::g.stack.push_back(id);
+}
+inline void close_page() {
+    if (vm::g.stack.size() > 1) vm::g.stack.pop_back();
+}
+
+inline std::string trim(std::string s) {
+    while (!s.empty() && s.back() == ' ') s.pop_back();
+    size_t i = 0;
+    while (i < s.size() && s[i] == ' ') ++i;
+    return s.substr(i);
+}
+inline std::string lower(std::string s) {
+    for (auto &c : s) c = static_cast<char>(c >= 'A' && c <= 'Z' ? c + 32 : c);
+    return s;
+}
+
+// ---------------------------------------------------------------- typing (there is no text item in the menu)
+
+// Letters, the top-row digits, space, - _ . , ; Delete erases. Backspace and Enter stay the menu's keys.
+struct typer {
+    std::string buf;
+    size_t max = 40;
+    int frame = -100;
+    bool down[256] = {};
+    void poll() {
+        const int f = ImGui::GetFrameCount();
+        if (f == frame) return;
+        const bool fresh = f != frame + 1;
+        frame = f;
+        const bool fg = foreground();
+        const bool shift = key_down(VK_SHIFT);
+        auto edge = [&](int vk) {
+            const bool d = fg && key_down(vk);
+            const bool e = d && !down[vk] && !fresh;
+            down[vk] = d;
+            return e;
+        };
+        auto add = [&](char c) { if (buf.size() < max) buf += c; };
+        for (int vk = 'A'; vk <= 'Z'; ++vk)
+            if (edge(vk)) add(static_cast<char>(shift ? vk : vk + 32));
+        for (int vk = '0'; vk <= '9'; ++vk)
+            if (edge(vk)) add(static_cast<char>(vk));
+        if (edge(VK_SPACE)) add(' ');
+        if (edge(VK_OEM_MINUS)) add(shift ? '_' : '-');
+        if (edge(VK_OEM_PERIOD)) add('.');
+        if (edge(VK_OEM_COMMA)) add(',');
+        if (edge(VK_SUBTRACT)) add('-');
+        if (edge(VK_DELETE) && !buf.empty()) buf.pop_back();
+    }
+};
+
+// The text entry page: a prompt, what was typed, OK / Clear / Cancel.
+struct text_entry {
+    typer t;
+    std::string prompt;
+    std::function<void(const std::string &)> ok;
+};
+inline text_entry g_text;
+inline void open_text(std::string prompt, std::string initial, std::function<void(const std::string &)> ok) {
+    g_text.prompt = std::move(prompt);
+    g_text.t.buf = std::move(initial);
+    g_text.ok = std::move(ok);
+    open_page(P_TEXT);
+}
+inline void typed_line(std::vector<item> &v, const typer &t, const char *what) {
+    item it = vm::button(std::string(what) + ": " + t.buf + "_", "Type with the keyboard; Delete erases the last character.", {}, false);
+    v.push_back(it);
+}
+
+// ---------------------------------------------------------------- files next to the add-on
+
+inline void dir_anchor() {}
+inline std::wstring addon_file(const wchar_t *name) {
+    HMODULE h = nullptr;
+    wchar_t path[MAX_PATH] = {};
+    if (GetModuleHandleExW(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT,
+                           reinterpret_cast<LPCWSTR>(&dir_anchor), &h))
+        GetModuleFileNameW(h, path, MAX_PATH);
+    std::wstring p = path;
+    const size_t cut = p.find_last_of(L"\\/");
+    p = cut == std::wstring::npos ? std::wstring() : p.substr(0, cut + 1);
+    return p + name;
+}
+inline std::vector<std::vector<std::string>> read_rows(const wchar_t *name) {
+    std::vector<std::vector<std::string>> rows;
+    FILE *f = nullptr;
+    if (_wfopen_s(&f, addon_file(name).c_str(), L"r") != 0 || !f) return rows;
+    char line[1024];
+    while (fgets(line, sizeof(line), f)) {
+        std::string s = line;
+        while (!s.empty() && (s.back() == '\n' || s.back() == '\r')) s.pop_back();
+        if (s.empty()) continue;
+        std::vector<std::string> cols;
+        size_t at = 0;
+        for (;;) {
+            const size_t tab = s.find('\t', at);
+            cols.push_back(s.substr(at, tab == std::string::npos ? std::string::npos : tab - at));
+            if (tab == std::string::npos) break;
+            at = tab + 1;
+        }
+        rows.push_back(std::move(cols));
+    }
+    fclose(f);
+    return rows;
+}
+inline void write_text(const wchar_t *name, const std::string &text) {
+    FILE *f = nullptr;
+    if (_wfopen_s(&f, addon_file(name).c_str(), L"w") != 0 || !f) { note("could not write the save file"); return; }
+    fputs(text.c_str(), f);
+    fclose(f);
+}
+inline std::string clean(std::string s) {
+    for (auto &c : s) if (c == '\t' || c == '\n' || c == '\r') c = ' ';
+    return trim(s);
+}
+
+// ---------------------------------------------------------------- vehicle names, recipes (paint, neon, styling)
+
+inline std::string model_label(uint64_t model) {
+    for (const auto &m : tn::vehicle_models)
+        if (m.id == model) return m.label;
+    char b[32];
+    sprintf_s(b, "Model %016llX", static_cast<unsigned long long>(model));
+    return b;
+}
+
+inline int recipe_count() { return VI_HAVE_VEHICLE_DATA ? static_cast<int>(sizeof(data::recipes) / sizeof(data::recipes[0])) : 0; }
+inline const std::vector<uint32_t> &recipe_hashes() {
+    static std::vector<uint32_t> h;
+    if (h.empty())
+        for (int i = 0; i < recipe_count(); ++i) h.push_back(tn::joaat(data::recipes[i].name));
+    return h;
+}
+inline std::vector<int> recipes_in(const char *group) {
+    std::vector<int> v;
+    for (int i = 0; i < recipe_count(); ++i)
+        if (std::strcmp(data::recipes[i].group, group) == 0) v.push_back(i);
+    return v;
+}
+inline int recipe_index(uint32_t hash) {
+    const auto &h = recipe_hashes();
+    for (int i = 0; i < static_cast<int>(h.size()); ++i)
+        if (h[i] == hash) return i;
+    return -1;
+}
+
+// What this menu put on each vehicle (to save it in the garage and to take it off again).
+inline std::map<std::pair<uint64_t, uint64_t>, std::vector<uint32_t>> g_applied;
+inline std::vector<uint32_t> &applied(ent v) { return g_applied[{v.a, v.b}]; }
+inline void record_look(ent v, uint32_t hash, bool add) {
+    auto &l = applied(v);
+    const int ri = recipe_index(hash);
+    for (size_t i = 0; i < l.size();) {
+        const int li = recipe_index(l[i]);
+        const bool same = l[i] == hash || (add && ri >= 0 && li >= 0 && std::strcmp(data::recipes[ri].group, data::recipes[li].group) == 0);
+        if (same) l.erase(l.begin() + static_cast<std::ptrdiff_t>(i)); else ++i;
+    }
+    if (add) l.push_back(hash);
+}
+
+// Look changes go one at a time, 2.6 s apart (the game's look system is asynchronous; gta6-menu-base waits 2.5 s).
+struct look_req { ent v; uint32_t hash; bool add; };
+inline std::deque<look_req> g_look_q;
+inline DWORD g_look_next = 0;
+inline bool g_look_busy = false;
+inline void queue_look(ent v, uint32_t hash, bool add) {
+    if (!v.ok() || !hash) return;
+    g_look_q.push_back({v, hash, add});
+}
+inline void looks_tick() {
+    if (g_look_q.empty() || g_look_busy || GetTickCount() < g_look_next) return;
+    if (!exp_on()) { g_look_q.clear(); return; }
+    const look_req q = g_look_q.front();
+    g_look_q.pop_front();
+    g_look_next = GetTickCount() + 2600;
+    if (!q.add) {
+        fire("_REMOVE_VEHICLE_RECIPE", {q.v.a, q.v.b, q.hash});
+        record_look(q.v, q.hash, false);
+        return;
+    }
+    g_look_busy = true;
+    ask("_IS_RECIPE_AVAILABLE_FOR_VEHICLE", {q.v.a, q.v.b, q.hash}, [q](bool ok, const uint64_t *r) {
+        g_look_busy = false;
+        if (ok && (r[0] & 1)) {
+            fire("_ADD_VEHICLE_RECIPE", {q.v.a, q.v.b, q.hash});
+            record_look(q.v, q.hash, true);
+        } else {
+            note("This vehicle does not offer this option.");
+        }
+    });
+}
+
+// A list of one recipe group: "Stock" takes this menu's choice off again.
+inline void recipe_list(std::vector<item> &v, const char *label, const char *desc, const char *group, int *index) {
+    const std::vector<int> ids = recipes_in(group);
+    if (ids.empty()) return; // no look data
+    std::vector<std::string> opts = {"Stock"};
+    for (int i : ids) opts.push_back(data::recipes[i].label);
+    item it = vm::list(label, std::string(desc) + vm::exp_note, index, opts, [ids, index, group] {
+        const ent c = car();
+        if (!c.ok()) return;
+        if (*index == 0) {
+            for (uint32_t h : applied(c)) {
+                const int ri = recipe_index(h);
+                if (ri >= 0 && std::strcmp(data::recipes[ri].group, group) == 0) queue_look(c, h, false);
+            }
+            return;
+        }
+        queue_look(c, recipe_hashes()[ids[static_cast<size_t>(*index - 1)]], true);
+    });
+    it.enabled = in_car() && exp_on();
+    v.push_back(it);
+}
+
+// ---------------------------------------------------------------- teleporting (safe landing)
+
+inline void set_coords(ent e, vec at) {
+    std::vector<uint64_t> a = with_vec({e.a, e.b}, at);
+    for (uint64_t t : {0ull, 1ull, 1ull, 0ull, f32(-1.0f)}) a.push_back(t);  // the scripts' tail
+    fire("SET_ENTITY_COORDS", a);
+}
+
+inline float g_ground_z = 0.0f;
+inline float g_ground_n[4] = {0, 0, 0, 0};
+
+// Teleports the player (or the vehicle they are in). Without a height the entity waits frozen above the spot while
+// the ground is asked for (the place streams in), then lands on it; no ground found: back where it came from.
+struct tp_job {
+    int step = 0;
+    vec target, from;
+    ent who;
+    float probe = 1000.0f;
+    bool keep_z = false;  // no ground found: stay at the target height (forward teleports)
+    int tries = 0;
+    DWORD next = 0;
+    bool busy = false;
+    uint32_t gen = 0;
+    void go(vec t, bool known_z, float probe_from = 1000.0f, bool keep = false) {
+        if (!have()) return;
+        if (step == 1 && !keep_z) fire("FREEZE_ENTITY_POSITION", {who.a, who.b, 0});  // a teleport still landing
+        step = 0;
+        ++gen;
+        busy = false;
+        who = in_car() ? car() : me();
+        from = tn::g_me.pos;
+        target = t;
+        if (known_z) {
+            set_coords(who, t);
+            step = 0;
+            return;
+        }
+        probe = probe_from;
+        keep_z = keep;
+        if (!keep) {
+            fire("FREEZE_ENTITY_POSITION", {who.a, who.b, 1});
+            set_coords(who, {t.x, t.y, t.z > 1.0f ? t.z : 500.0f});
+        }
+        step = 1;
+        tries = 0;
+        next = GetTickCount() + (keep ? 0 : 400);
+    }
+    void tick() {
+        if (step != 1 || busy || GetTickCount() < next) return;
+        g_ground_z = 0.0f;
+        std::vector<uint64_t> a = with_vec({}, {target.x, target.y, probe});
+        a.push_back(reinterpret_cast<uint64_t>(&g_ground_z));
+        a.push_back(reinterpret_cast<uint64_t>(g_ground_n));
+        busy = true;
+        const uint32_t my = gen;
+        ask("GET_GROUND_Z_AND_NORMAL_FOR_3D_COORD", a, [this, my](bool ok, const uint64_t *r) {
+            if (my != gen) return;  // a newer teleport took over
+            busy = false;
+            if (ok && (r[0] & 1) && g_ground_z != 0.0f) {
+                set_coords(who, {target.x, target.y, g_ground_z + 1.0f});
+                if (!keep_z) fire("FREEZE_ENTITY_POSITION", {who.a, who.b, 0});
+                step = 0;
+                return;
+            }
+            if (keep_z || ++tries > 15) {
+                if (keep_z) set_coords(who, target);
+                else {
+                    set_coords(who, from);
+                    fire("FREEZE_ENTITY_POSITION", {who.a, who.b, 0});
+                    note("Could not work out how high the ground is there.");
+                }
+                step = 0;
+                return;
+            }
+            next = GetTickCount() + 400;
+        });
+    }
+};
+inline tp_job g_tp;
+
+// Waypoint: IS_WAYPOINT_ACTIVE, _GET_WAYPOINT_COORDS (medium name: Experimental, as the built-in page has it).
+inline bool g_wp_busy = false;
+inline void teleport_to_waypoint(bool clear_after = false) {
+    if (g_wp_busy || !have()) return;
+    g_wp_busy = true;
+    ask("IS_WAYPOINT_ACTIVE", {}, [clear_after](bool ok, const uint64_t *r) {
+        if (!ok || !(r[0] & 1)) { g_wp_busy = false; if (!clear_after) note("No waypoint currently set."); return; }
+        ask("_GET_WAYPOINT_COORDS", {}, [clear_after](bool ok2, const uint64_t *r2) {
+            g_wp_busy = false;
+            if (!ok2) { note("Waypoint is invalid."); return; }
+            const vec w = tn::unpack(r2);
+            if (w.x == 0.0f && w.y == 0.0f) { note("Waypoint is invalid."); return; }
+            g_tp.go(w, w.z > 1.0f);
+            if (clear_after) fire("SET_WAYPOINT_OFF", {});
+        }, true);
+    }, true);
+}
+
+// Coordinates typed as "x y z" or "x, y, z" (z left out: the ground there).
+inline typer g_coords;
+inline vec g_last_coords;
+inline bool g_have_coords = false;
+inline bool parse_coords(const std::string &s, vec &out, bool &has_z) {
+    std::string t = s;
+    for (auto &c : t) if (c == ',') c = ' ';
+    float a = 0, b = 0, c = 0;
+    const int n = sscanf_s(t.c_str(), "%f %f %f", &a, &b, &c);
+    if (n < 2) return false;
+    out = {a, b, c};
+    has_z = n >= 3;
+    return true;
+}
+inline void teleport_to_coords(const std::string &s) {
+    vec at;
+    bool has_z = false;
+    if (!parse_coords(s, at, has_z)) { note("Type three numbers separated by a comma or a space."); return; }
+    g_last_coords = at;
+    g_have_coords = true;
+    g_tp.go(at, has_z && at.z != 0.0f);
+}
+
+// ---------------------------------------------------------------- spawning (Experimental: the async create native)
+
+inline void delete_vehicle(ent v) {
+    // DELETE_VEHICLE takes the address of the handle: kept in a ring so it stays valid until the host runs it.
+    static uint64_t ring[8][2];
+    static int at = 0;
+    if (!v.ok()) return;
+    uint64_t *h = ring[at++ & 7];
+    h[0] = v.a;
+    h[1] = v.b;
+    fire("DELETE_VEHICLE", {reinterpret_cast<uint64_t>(h)}, true);
+}
+
+// Set by the vehicle state below (forget()), called when Replace Previous deletes a vehicle.
+inline std::function<void(ent)> forget_hook = [](ent) {};
+
+struct spawn_job {
+    int step = 0;  // 0 idle, 1 loading the model, 2 creating, 3 waiting for the task
+    uint64_t model = 0;
+    std::string label;
+    std::vector<uint32_t> looks;
+    uint64_t task = 0;
+    DWORD deadline = 0, next = 0;
+    bool busy = false;
+    ent last;
+    bool inside = true, replace = false;
+    void start(uint64_t m, std::string lbl, std::vector<uint32_t> lk = {}) {
+        if (!have() || !m) return;
+        if (step) { note("still spawning the last one"); return; }
+        if (!exp_on()) { note("Spawning needs Experimental (Misc Settings)."); return; }
+        model = m;
+        label = std::move(lbl);
+        looks = std::move(lk);
+        fire("REQUEST_MODEL", {model, 0});
+        step = 1;
+        busy = false;
+        deadline = GetTickCount() + 10000;
+        next = 0;
+        note("loading " + label + "...");
+    }
+    void tick() {
+        if (!step || busy) return;
+        const DWORD now = GetTickCount();
+        if (now > deadline) { note(label + " was not made (timed out)"); step = 0; return; }
+        if (now < next) return;
+        next = now + 100;
+        if (step == 1) {
+            busy = true;
+            ask("HAS_MODEL_LOADED", {model}, [this](bool ok, const uint64_t *r) {
+                busy = false;
+                if (!ok || !(r[0] & 1)) return;
+                const float hd = tn::g_me.heading;
+                const vec at = tn::ahead(inside ? 3.0f : 6.0f);
+                std::vector<uint64_t> a = tn::vehicle_request(model, at, hd);
+                a.push_back(0);
+                a.push_back(2810);
+                step = 2;
+                busy = true;
+                ask_n(&tn::create_vehicle_async, a, [this](bool ok2, const uint64_t *r2) {
+                    busy = false;
+                    if (!ok2 || !r2[0]) { note(label + " could not be made"); step = 0; return; }
+                    task = r2[0];
+                    step = 3;
+                }, true);
+            });
+        } else if (step == 3) {
+            uint64_t h[2];
+            if (!tn::read16(task + 0x28, h) || !(h[0] | h[1])) return;
+            const ent v{h[0], h[1]};
+            if (inside) fire("SET_PED_INTO_VEHICLE", {tn::g_me.ped[0], tn::g_me.ped[1], v.a, v.b, i64(-1)});
+            if (replace && last.ok() && last != v) { const ent old = last; delete_vehicle(old); forget_hook(old); }
+            last = v;
+            fire("SET_MODEL_AS_NO_LONGER_NEEDED", {model});
+            for (uint32_t lk : looks) queue_look(v, lk, true);
+            note("Spawned " + label + ".");
+            step = 0;
+        }
+    }
+};
+inline spawn_job g_spawn;
+
+// ---------------------------------------------------------------- saved vehicles (garage file)
+
+struct saved_vehicle { std::string name, cat; uint64_t model = 0; std::vector<uint32_t> looks; };
+inline std::vector<std::string> g_gcats;
+inline std::vector<saved_vehicle> g_garage;
+inline bool g_garage_loaded = false;
+constexpr const wchar_t *garage_file = L"VIMenu-garage.txt";
+
+inline void load_garage() {
+    g_garage_loaded = true;
+    for (const auto &r : read_rows(garage_file)) {
+        if (r.size() >= 2 && r[0] == "C") g_gcats.push_back(r[1]);
+        if (r.size() >= 4 && r[0] == "V") {
+            saved_vehicle s;
+            s.cat = r[1];
+            s.name = r[2];
+            s.model = std::strtoull(r[3].c_str(), nullptr, 16);
+            if (r.size() >= 5) {
+                const char *p = r[4].c_str();
+                while (*p) {
+                    char *end = nullptr;
+                    const unsigned long h = std::strtoul(p, &end, 16);
+                    if (end == p) break;
+                    if (h) s.looks.push_back(static_cast<uint32_t>(h));
+                    p = *end == ',' ? end + 1 : end;
+                }
+            }
+            if (s.model) g_garage.push_back(s);
+        }
+    }
+}
+inline void save_garage() {
+    std::string out;
+    char b[64];
+    for (const auto &c : g_gcats) out += "C\t" + c + "\n";
+    for (const auto &s : g_garage) {
+        sprintf_s(b, "%016llX", static_cast<unsigned long long>(s.model));
+        out += "V\t" + s.cat + "\t" + s.name + "\t" + b + "\t";
+        for (size_t i = 0; i < s.looks.size(); ++i) {
+            sprintf_s(b, "%s%08X", i ? "," : "", s.looks[i]);
+            out += b;
+        }
+        out += "\n";
+    }
+    write_text(garage_file, out);
+}
+inline bool garage_name_taken(const std::string &n, int except = -1) {
+    for (int i = 0; i < static_cast<int>(g_garage.size()); ++i)
+        if (i != except && lower(g_garage[static_cast<size_t>(i)].name) == lower(n)) return true;
+    return false;
+}
+
+// The current vehicle's model, kept up to date while in a vehicle.
+inline tn::poller g_model_p;
+inline uint64_t g_car_model = 0;
+
+inline int g_gcat = -1;  // the category open in Saved Vehicles (-1 Uncategorised)
+inline int g_gveh = -1;  // the saved vehicle open
+inline int g_gmove = 0;
+
+inline void save_current_vehicle(const std::string &name_in, int replace_index = -1) {
+    const ent c = car();
+    if (!c.ok()) { note("You have to be in a vehicle to save it."); return; }
+    const std::string name = clean(name_in);
+    if (name.empty()) return;
+    if (garage_name_taken(name, replace_index)) { note("You already have a saved vehicle called " + name + "."); return; }
+    const std::string cat = g_gcat >= 0 && g_gcat < static_cast<int>(g_gcats.size()) ? g_gcats[static_cast<size_t>(g_gcat)] : std::string();
+    ask("GET_ENTITY_MODEL", {c.a, c.b}, [c, name, cat, replace_index](bool ok, const uint64_t *r) {
+        if (!ok || !r[0]) { note("Could not save that vehicle."); return; }
+        saved_vehicle s;
+        s.name = name;
+        s.model = r[0];
+        s.looks = applied(c);
+        if (replace_index >= 0 && replace_index < static_cast<int>(g_garage.size())) {
+            s.cat = g_garage[static_cast<size_t>(replace_index)].cat;
+            g_garage[static_cast<size_t>(replace_index)] = s;
+            note(name + " now matches the vehicle you are driving.");
+        } else {
+            s.cat = cat;
+            g_garage.push_back(s);
+            note("Saved as " + name + ".");
+        }
+        save_garage();
+    });
+}
+
+// ---------------------------------------------------------------- teleport categories (file) and the map's places
+
+struct user_pos { std::string name; vec at; float heading = 0; };
+struct user_cat { std::string name; std::vector<user_pos> pos; };
+inline std::vector<user_cat> g_tcats;
+inline bool g_tp_loaded = false;
+inline int g_tp_key_mode = 0, g_tp_key = 1;
+constexpr const wchar_t *teleports_file = L"VIMenu-teleports.txt";
+inline constexpr const char *tp_key_names[] = {"F6", "F7", "F8", "F9", "F11", "Numpad *"};
+inline constexpr int tp_key_vks[] = {VK_F6, VK_F7, VK_F8, VK_F9, VK_F11, VK_MULTIPLY};
+
+inline user_cat &tcat_named(const std::string &n) {
+    for (auto &c : g_tcats)
+        if (c.name == n) return c;
+    g_tcats.push_back({n, {}});
+    return g_tcats.back();
+}
+inline void load_teleports() {
+    g_tp_loaded = true;
+    for (const auto &r : read_rows(teleports_file)) {
+        if (r.size() >= 2 && r[0] == "C") tcat_named(r[1]);
+        if (r.size() >= 6 && r[0] == "P") {
+            user_pos p;
+            p.name = r[2];
+            p.at = {static_cast<float>(std::atof(r[3].c_str())), static_cast<float>(std::atof(r[4].c_str())),
+                    static_cast<float>(std::atof(r[5].c_str()))};
+            if (r.size() >= 7) p.heading = static_cast<float>(std::atof(r[6].c_str()));
+            tcat_named(r[1]).pos.push_back(p);
+        }
+        if (r.size() >= 3 && r[0] == "K") {
+            g_tp_key_mode = std::atoi(r[1].c_str()) % 3;
+            g_tp_key = std::atoi(r[2].c_str()) % 6;
+        }
+    }
+}
+inline void save_teleports() {
+    std::string out;
+    char b[160];
+    for (const auto &c : g_tcats) {
+        out += "C\t" + c.name + "\n";
+        for (const auto &p : c.pos) {
+            sprintf_s(b, "\t%.2f\t%.2f\t%.2f\t%.1f\n", p.at.x, p.at.y, p.at.z, p.heading);
+            out += "P\t" + c.name + "\t" + p.name + b;
+        }
+    }
+    sprintf_s(b, "K\t%d\t%d\n", g_tp_key_mode, g_tp_key);
+    out += b;
+    write_text(teleports_file, out);
+}
+
+inline int place_count() { return VI_HAVE_VEHICLE_DATA ? static_cast<int>(sizeof(data::places) / sizeof(data::places[0])) : 0; }
+inline int place_cat_count() { return VI_HAVE_VEHICLE_DATA ? static_cast<int>(sizeof(data::place_categories) / sizeof(data::place_categories[0])) : 0; }
+
+inline int g_tcat = 0;        // the category open
+inline bool g_tcat_user = true;
+inline int g_tdel = 0;        // the user category whose positions are being deleted
+inline typer g_search;
+
+// ---------------------------------------------------------------- nearest person, last vehicle
+
+inline uint64_t g_closest_out[2] = {0, 0};
+inline void teleport_to_nearest_person() {
+    if (!have()) return;
+    g_closest_out[0] = g_closest_out[1] = 0;
+    // GET_CLOSEST_PED(pos, radius, 0, 1, &ped, 0, 1, 1, 0): the scripts' own literal shape.
+    std::vector<uint64_t> a = with_vec({}, tn::g_me.pos);
+    for (uint64_t t : {f32(100.0f), 0ull, 1ull, reinterpret_cast<uint64_t>(g_closest_out), 0ull, 1ull, 1ull, 0ull}) a.push_back(t);
+    ask("GET_CLOSEST_PED", a, [](bool ok, const uint64_t *r) {
+        const ent p{g_closest_out[0], g_closest_out[1]};
+        if (!ok || !(r[0] & 1) || !p.ok() || p == me()) { note("nobody within 100 m"); return; }
+        ask("GET_ENTITY_COORDS", {p.a, p.b, 0}, [](bool ok2, const uint64_t *r2) {
+            if (!ok2) return;
+            vec at = tn::unpack(r2);
+            at.x += 1.5f;
+            g_tp.go(at, true);
+        });
+    });
+}
+inline void into_last_vehicle() {
+    if (!have()) return;
+    ask("GET_PLAYERS_LAST_VEHICLE", {}, [](bool ok, const uint64_t *r) {
+        if (!ok || !(r[0] | r[1])) { note("no last vehicle"); return; }
+        fire("SET_PED_INTO_VEHICLE", {tn::g_me.ped[0], tn::g_me.ped[1], r[0], r[1], i64(-1)});
+    });
+}
+
+// ---------------------------------------------------------------- vehicle options state
+
+struct options {
+    // Vehicle Options
+    int dirt = 0;
+    bool keep_clean = false;
+    bool god = false, god_inv = true, god_engine = true, god_visual = true, god_wheels = true, god_tyres = true, god_repair = false;
+    bool engine_always = false, power_on = false;
+    int power = 0;
+    bool fuel_inf = false;
+    int limit_kmh = 120, top_pct = 0;
+    bool frozen = false, invisible = false, alarm = false, engine_running = true;
+    int engine_health = 10, tyre = 0;
+    bool tyre_burst[7] = {};
+    bool delete_doors = true;
+    int remove_door = 0;
+    // Extras (gta6-menu-base / VIMenu)
+    float boost = 40.0f, jump = 8.0f, nitro_max = 90.0f, fly_speed = 30.0f, grip = 0.5f;
+    bool nitro = false, flying = false, drift = false, auto_flip = false, no_cap = false;
+    int nitro_key = 0;
+    float drive_speed = 25.0f;
+    // Submenus
+    int primary = 0, secondary = 0, premix = 0, styling = 0, ambient = 0, tint = 0, neon = 0;
+    bool rainbow = false, rainbow_neon = false;
+    float rainbow_secs = 3.0f;
+    bool neon_off = false, fullbeam = false, interior = false;
+    int lights = 0;
+    bool bp_tyres = false, drift_tyres = false;
+    bool extra_off[15] = {};
+    bool door_open[2][8] = {};
+    int window_down[2][4] = {};
+};
+inline options o;
+inline constexpr const char *nitro_key_names[] = {"Left Shift", "Left Alt", "X", "Caps Lock", "E"};
+inline constexpr int nitro_key_vks[] = {VK_LSHIFT, VK_LMENU, 'X', VK_CAPITAL, 'E'};
+inline constexpr int power_values[] = {2, 4, 8, 16, 32, 64, 128, 256, 512, 1000};
+inline constexpr const char *door_names[] = {"Front Left Door", "Front Right Door", "Rear Left Door", "Rear Right Door", "Hood", "Trunk", "Extra Door 1", "Extra Door 2"};
+inline constexpr const char *window_names[] = {"Front Left Window", "Front Right Window", "Rear Left Window", "Rear Right Window"};
+
+// A setting held on the vehicle you are in: applied every `every` ms, taken back off that vehicle when the setting
+// goes off or you leave it.
+struct sticky {
+    ent on;
+    DWORD next = 0;
+    template <class A, class R> void step(bool want, ent cur, DWORD every, A apply, R restore) {
+        if (on.ok() && (!want || on != cur)) { restore(on); on = {}; next = 0; }
+        if (want && cur.ok() && GetTickCount() >= next) { apply(cur); on = cur; next = GetTickCount() + every; }
+    }
+};
+inline sticky s_god, s_clean, s_engine, s_power, s_fuel, s_freeze, s_invis, s_drift, s_nocap, s_fly, s_neon, s_beam, s_interior;
+
+// A vehicle that is gone: nothing may be called on it any more.
+inline ent g_pv;
+inline void forget(ent v) {
+    if (!v.ok()) return;
+    for (sticky *s : {&s_god, &s_clean, &s_engine, &s_power, &s_fuel, &s_freeze, &s_invis, &s_drift, &s_nocap, &s_fly, &s_neon, &s_beam, &s_interior})
+        if (s->on == v) { s->on = {}; s->next = 0; }
+    if (g_pv == v) g_pv = {};
+    if (g_spawn.last == v) g_spawn.last = {};
+    for (size_t i = 0; i < g_look_q.size();) {
+        if (g_look_q[i].v == v) g_look_q.erase(g_look_q.begin() + static_cast<std::ptrdiff_t>(i)); else ++i;
+    }
+    g_applied.erase({v.a, v.b});
+}
+
+inline bool reg_forget = [] { forget_hook = [](ent v) { forget(v); }; return true; }();
+
+inline void god_apply(ent c) {
+    if (o.god_inv) {
+        fire("SET_ENTITY_INVINCIBLE", {c.a, c.b, 1});
+        fire("SET_VEHICLE_CAN_BREAK", {c.a, c.b, 0});
+        fire("SET_DISABLE_VEHICLE_PETROL_TANK_FIRES", {c.a, c.b, 1});
+        fire("SET_DISABLE_VEHICLE_ENGINE_FIRES", {c.a, c.b, 1});
+        fire("SET_VEHICLE_EXPLODES_ON_HIGH_EXPLOSION_DAMAGE", {c.a, c.b, 0});
+    }
+    if (o.god_engine) {
+        fire("SET_VEHICLE_ENGINE_CAN_DEGRADE", {c.a, c.b, 0});
+        fire("SET_VEHICLE_ENGINE_HEALTH", {c.a, c.b, f32(1.0f)});
+    }
+    if (o.god_visual) fire("SET_VEHICLE_CAN_BE_VISIBLY_DAMAGED", {c.a, c.b, 0});
+    if (o.god_wheels) {
+        fire("SET_VEHICLE_WHEELS_CAN_BREAK", {c.a, c.b, 0});
+        fire("SET_VEHICLE_HAS_STRONG_AXLES", {c.a, c.b, 1});
+    }
+    if (o.god_tyres) fire("SET_VEHICLE_TYRES_CAN_BURST", {c.a, c.b, 0});
+    if (o.god_repair) fire("SET_VEHICLE_FIXED", {c.a, c.b});
+}
+inline void god_restore(ent c) {
+    fire("SET_ENTITY_INVINCIBLE", {c.a, c.b, 0});
+    fire("SET_VEHICLE_CAN_BREAK", {c.a, c.b, 1});
+    fire("SET_DISABLE_VEHICLE_PETROL_TANK_FIRES", {c.a, c.b, 0});
+    fire("SET_DISABLE_VEHICLE_ENGINE_FIRES", {c.a, c.b, 0});
+    fire("SET_VEHICLE_EXPLODES_ON_HIGH_EXPLOSION_DAMAGE", {c.a, c.b, 1});
+    fire("SET_VEHICLE_ENGINE_CAN_DEGRADE", {c.a, c.b, 1});
+    fire("SET_VEHICLE_CAN_BE_VISIBLY_DAMAGED", {c.a, c.b, 1});
+    fire("SET_VEHICLE_WHEELS_CAN_BREAK", {c.a, c.b, 1});
+    fire("SET_VEHICLE_HAS_STRONG_AXLES", {c.a, c.b, 0});
+    fire("SET_VEHICLE_TYRES_CAN_BURST", {c.a, c.b, 1});
+}
+
+inline void repair(ent c) { if (c.ok()) fire("SET_VEHICLE_FIXED", {c.a, c.b}); }
+inline void wash(ent c) {
+    if (!c.ok()) return;
+    fire("SET_VEHICLE_DIRT_LEVEL", {c.a, c.b, f32(0.0f)});
+    fire("_SET_VEHICLE_MUD_LEVEL", {c.a, c.b, f32(0.0f)});
+}
+
+// Flip: back on its wheels at its own heading (SET_ENTITY_ROTATION order 2, then on the ground as the scripts do).
+inline void flip(ent c) {
+    if (!c.ok()) return;
+    ask("GET_ENTITY_HEADING", {c.a, c.b}, [c](bool ok, const uint64_t *r) {
+        const float h = ok ? tn::as_f32(r[0]) : tn::g_me.heading;
+        std::vector<uint64_t> a = with_vec({c.a, c.b}, {0.0f, 0.0f, h});
+        a.push_back(2);
+        a.push_back(0);
+        fire("SET_ENTITY_ROTATION", a);
+        fire("SET_VEHICLE_ON_GROUND_PROPERLY", {c.a, c.b, 1, 0, 0});
+    });
+}
+
+inline void set_velocity(ent c, vec v) { fire("SET_ENTITY_VELOCITY", with_vec({c.a, c.b}, v)); }
+inline void jump(ent c) {
+    if (!c.ok()) return;
+    ask("GET_ENTITY_VELOCITY", {c.a, c.b, i64(-1)}, [c](bool ok, const uint64_t *r) {
+        vec v = ok ? tn::unpack(r) : vec{};
+        v.z += o.jump;
+        set_velocity(c, v);
+    });
+}
+
+// Cycle Seat: the next free seat, back round to the driver's seat after the last one.
+struct seat_cycler {
+    int seat = -1, cand = -1, tries = 0, seats = 0;
+    bool busy = false;
+    ent v;
+    void start() {
+        const ent c = car();
+        if (!c.ok()) { note("You have to be in a vehicle to change seats."); return; }
+        if (busy) return;
+        v = c;
+        busy = true;
+        ask("GET_VEHICLE_MAX_NUMBER_OF_PASSENGERS", {c.a, c.b}, [this](bool ok, const uint64_t *r) {
+            seats = ok ? static_cast<int>(static_cast<int32_t>(r[0])) : 0;
+            cand = seat;
+            tries = 0;
+            next();
+        });
+    }
+    void next() {
+        cand = cand + 1 >= seats ? -1 : cand + 1;
+        if (++tries > seats + 1) { busy = false; note("There is no free seat to move to."); return; }
+        ask("IS_VEHICLE_SEAT_FREE", {v.a, v.b, i64(cand)}, [this](bool ok, const uint64_t *r) {
+            if (ok && (r[0] & 1)) {
+                fire("SET_PED_INTO_VEHICLE", {tn::g_me.ped[0], tn::g_me.ped[1], v.a, v.b, i64(cand)});
+                seat = cand;
+                busy = false;
+                return;
+            }
+            next();
+        });
+    }
+};
+inline seat_cycler g_seat;
+
+// Auto-drive to the waypoint (TASK_VEHICLE_DRIVE_TO_COORD: ped, vehicle, position, speed, 0, model, driving flags,
+// stop range, straight-line distance, as the scripts call it; values partly guessed: Experimental).
+inline void auto_drive() {
+    const ent c = car();
+    if (!c.ok()) { note("You need to be in a vehicle to do that."); return; }
+    ask("IS_WAYPOINT_ACTIVE", {}, [c](bool ok, const uint64_t *r) {
+        if (!ok || !(r[0] & 1)) { note("No waypoint currently set."); return; }
+        ask("_GET_WAYPOINT_COORDS", {}, [c](bool ok2, const uint64_t *r2) {
+            if (!ok2) return;
+            const vec w = tn::unpack(r2);
+            std::vector<uint64_t> a = {tn::g_me.ped[0], tn::g_me.ped[1], c.a, c.b};
+            tn::pack(a, w);
+            for (uint64_t t : {f32(o.drive_speed), 0ull, g_car_model, 0x104083ull, f32(5.0f), f32(10.0f)}) a.push_back(t);
+            if (fire("TASK_VEHICLE_DRIVE_TO_COORD", a, true)) note("Driving to your waypoint.");
+        }, true);
+    }, true);
+}
+
+// ---------------------------------------------------------------- personal vehicle
+
+inline uint64_t g_pv_model = 0;
+inline bool g_pv_locked = false, g_pv_engine = true;
+inline int g_pv_lights = 0;
+inline ent door_target(int t) { return t ? g_pv : car(); }
+
+// ---------------------------------------------------------------- per frame
+
+inline DWORD g_rainbow_next = 0, g_flip_next = 0, g_nitro_next = 0, g_fly_next = 0;
+inline int g_rainbow_i = 0, g_rainbow_n = 0;
+inline float g_nitro_speed = 0.0f;
+inline bool g_flip_busy = false, g_key_was = false;
+inline ent g_prev_car;
+inline tn::poller g_cam;
+inline vec g_cam_rot;
+
+inline void tick() {
+    if (!g_garage_loaded) load_garage();
+    if (!g_tp_loaded) load_teleports();
+    asks_tick();
+    g_tp.tick();
+    g_spawn.tick();
+    looks_tick();
+    const ent c = car();
+    const DWORD now = GetTickCount();
+    if (c != g_prev_car) {
+        g_prev_car = c;
+        g_seat.seat = -1;
+        g_car_model = 0;
+        g_model_p.next = 0;
+    }
+    if (g_model_p.step(nat_of("GET_ENTITY_MODEL"), {c.a, c.b}, 1000, c.ok())) g_car_model = g_model_p.r[0];
+
+    s_god.step(o.god, c, 1000, god_apply, god_restore);
+    s_clean.step(o.keep_clean, c, 2000, [](ent v) { wash(v); }, [](ent) {});
+    s_engine.step(o.engine_always, c, 3000, [](ent v) { fire("SET_VEHICLE_KEEP_ENGINE_ON_WHEN_ABANDONED", {v.a, v.b, 1}); },
+                  [](ent v) { fire("SET_VEHICLE_KEEP_ENGINE_ON_WHEN_ABANDONED", {v.a, v.b, 0}); });
+    s_power.step(o.power_on && exp_on(), c, 1000,
+                 [](ent v) { fire("SET_VEHICLE_CHEAT_POWER_INCREASE", {v.a, v.b, f32(static_cast<float>(power_values[o.power]))}); },
+                 [](ent v) { fire("SET_VEHICLE_CHEAT_POWER_INCREASE", {v.a, v.b, f32(1.0f)}, true); });
+    s_fuel.step(o.fuel_inf && exp_on(), c, 2000, [](ent v) { fire("_SET_VEHICLE_FUEL_LEVEL", {v.a, v.b, f32(1.0f)}); }, [](ent) {});
+    s_freeze.step(o.frozen, c, 2000, [](ent v) { fire("FREEZE_ENTITY_POSITION", {v.a, v.b, 1}); },
+                  [](ent v) { fire("FREEZE_ENTITY_POSITION", {v.a, v.b, 0}); o.frozen = false; });
+    s_invis.step(o.invisible, c, 2000, [](ent v) { fire("SET_ENTITY_VISIBLE", {v.a, v.b, 0}); },
+                 [](ent v) {
+                     fire("SET_ENTITY_VISIBLE", {v.a, v.b, 1});
+                     fire("SET_ENTITY_VISIBLE", {tn::g_me.ped[0], tn::g_me.ped[1], 1});
+                     o.invisible = false;
+                 });
+    s_drift.step((o.drift || o.drift_tyres) && exp_on(), c, 1000,
+                 [](ent v) { fire("SET_VEHICLE_FRICTION_OVERRIDE", {v.a, v.b, f32(o.grip)}); },
+                 [](ent v) { fire("SET_VEHICLE_FRICTION_OVERRIDE", {v.a, v.b, f32(1.0f)}, true); });
+    s_nocap.step(o.no_cap && exp_on(), c, 2000, [](ent v) { fire("SET_ENTITY_MAX_SPEED", {v.a, v.b, f32(1000.0f)}); },
+                 [](ent v) { fire("SET_ENTITY_MAX_SPEED", {v.a, v.b, f32(500.01f)}, true); });
+    s_neon.step(o.neon_off && exp_on(), c, 3000, [](ent v) { fire("SUPPRESS_NEONS_ON_VEHICLE", {v.a, v.b, 1}); },
+                [](ent v) { fire("SUPPRESS_NEONS_ON_VEHICLE", {v.a, v.b, 0}, true); });
+    s_beam.step(o.fullbeam && exp_on(), c, 3000, [](ent v) { fire("SET_VEHICLE_FULLBEAM", {v.a, v.b, 1}); },
+                [](ent v) { fire("SET_VEHICLE_FULLBEAM", {v.a, v.b, 0}, true); });
+    s_interior.step(o.interior && exp_on(), c, 3000, [](ent v) { fire("SET_VEHICLE_INTERIORLIGHT", {v.a, v.b, 1}); },
+                    [](ent v) { fire("SET_VEHICLE_INTERIORLIGHT", {v.a, v.b, 0}, true); });
+    // Flying car: no gravity; W/S along the camera, Space up, Ctrl down, Shift faster; it hovers with no key held.
+    s_fly.step(o.flying, c, 3000, [](ent v) { fire("SET_ENTITY_HAS_GRAVITY", {v.a, v.b, 0}); },
+               [](ent v) { fire("SET_ENTITY_HAS_GRAVITY", {v.a, v.b, 1}); });
+    if (o.flying && c.ok()) {
+        if (g_cam.step(nat_of("GET_GAMEPLAY_CAM_ROT"), {2}, 50)) g_cam_rot = tn::unpack(g_cam.r);
+        if (now >= g_fly_next) {
+            g_fly_next = now + 50;
+            const bool keys = play_keys();
+            const float sp = o.fly_speed * (keys && key_down(VK_SHIFT) ? 2.5f : 1.0f);
+            const float yaw = g_cam_rot.z * 3.14159265f / 180.0f, pitch = g_cam_rot.x * 3.14159265f / 180.0f;
+            const float f = keys ? static_cast<float>(key_down('W')) - static_cast<float>(key_down('S')) : 0.0f;
+            const float u = keys ? static_cast<float>(key_down(VK_SPACE)) - static_cast<float>(key_down(VK_LCONTROL)) : 0.0f;
+            const vec vel = {-std::sin(yaw) * std::cos(pitch) * f * sp, std::cos(yaw) * std::cos(pitch) * f * sp,
+                             std::sin(pitch) * f * sp + u * sp * 0.6f};
+            set_velocity(c, vel);
+            std::vector<uint64_t> a = with_vec({c.a, c.b}, {0.0f, 0.0f, g_cam_rot.z});
+            a.push_back(2);
+            a.push_back(0);
+            fire("SET_ENTITY_ROTATION", a);
+        }
+    }
+    // Nitro: the chosen key held pushes the speed up to the nitro top speed.
+    if (o.nitro && c.ok() && play_keys() && key_down(nitro_key_vks[o.nitro_key])) {
+        if (now >= g_nitro_next) {
+            g_nitro_next = now + 100;
+            g_nitro_speed = std::min(o.nitro_max, std::max(g_nitro_speed, tn::g_me.speed) + 2.5f);
+            fire("SET_VEHICLE_FORWARD_SPEED", {c.a, c.b, f32(g_nitro_speed), 0});
+        }
+    } else {
+        g_nitro_speed = 0.0f;
+    }
+    // Auto flip: upside down for a moment, put back on its wheels.
+    if (o.auto_flip && c.ok() && !g_flip_busy && now >= g_flip_next) {
+        g_flip_next = now + 700;
+        g_flip_busy = true;
+        ask("IS_ENTITY_UPSIDEDOWN", {c.a, c.b}, [c](bool ok, const uint64_t *r) {
+            g_flip_busy = false;
+            if (ok && (r[0] & 1)) flip(c);
+        });
+    }
+    // Rainbow paint / neon: the next colour every few seconds.
+    if ((o.rainbow || o.rainbow_neon) && c.ok() && exp_on() && now >= g_rainbow_next && g_look_q.empty()) {
+        g_rainbow_next = now + static_cast<DWORD>(std::max(2.6f, o.rainbow_secs) * 1000.0f);
+        const std::vector<int> paints = recipes_in("Primary Paint"), neons = recipes_in("Neon");
+        ++g_rainbow_i;
+        if (o.rainbow && !paints.empty()) queue_look(c, recipe_hashes()[static_cast<size_t>(paints[static_cast<size_t>(g_rainbow_i) % paints.size()])], true);
+        if (o.rainbow_neon && !neons.empty()) queue_look(c, recipe_hashes()[static_cast<size_t>(neons[static_cast<size_t>(g_rainbow_i) % neons.size()])], true);
+    }
+    // Teleport Key.
+    if (g_tp_key_mode) {
+        const bool d = play_keys() && key_down(tp_key_vks[g_tp_key]);
+        if (d && !g_key_was) {
+            if (g_tp_key_mode == 1) teleport_to_waypoint();
+            else if (g_have_coords) g_tp.go(g_last_coords, g_last_coords.z != 0.0f);
+            else note("Type coords in Teleport To Coords first.");
+        }
+        g_key_was = d;
+    }
+}
+
+// ---------------------------------------------------------------- pages: Vehicle Related Options
+
+// Always one row: the vehicle you are in, or "Not In A Vehicle".
+inline void need_car_item(std::vector<item> &v) {
+    if (!in_car()) v.push_back(vm::button("Not In A Vehicle", "Get into the driver's seat of a vehicle and open this menu again.", {}, false));
+    else v.push_back(vm::button("Vehicle: " + (g_car_model ? model_label(g_car_model) : std::string("...")), "", {}, false));
+}
+inline void nothing_here(std::vector<item> &v) {
+    v.push_back(vm::button("Nothing To Change Here", "This vehicle does not offer any of these options. (No native for it on this build yet.)", {}, false));
+}
+
+inline void page_vro(std::vector<item> &v, bool p, bool x) {
+    (void)p; (void)x;
+    v.push_back(vm::sub("Vehicle Options", "Options for your current vehicle.", P_VOPT));
+    v.push_back(vm::sub("Vehicle Spawner", "Spawn a vehicle.", P_SPAWNER));
+    v.push_back(vm::sub("Saved Vehicles", "Save the vehicle you are driving, and bring your saved ones back.", P_SAVED));
+    v.push_back(vm::sub("Personal Vehicle", "Mark a vehicle you spawned as your own, and look after it wherever it has got to.", P_PV));
+}
+
+inline void page_vopt(std::vector<item> &v, bool p, bool x) {
+    (void)p;
+    const bool c = in_car();
+    status_item(v);
+    need_car_item(v);
+    v.push_back(vm::button(confirm_label("delveh", "Delete Vehicle"),
+                           std::string("Deletes the vehicle you are driving.") + vm::exp_note, [] {
+        if (!confirmed("delveh")) return;
+        const ent cc = car();
+        forget(cc);
+        delete_vehicle(cc);
+        note("Vehicle deleted.");
+    }, c && x));
+    v.push_back(vm::button("Repair Vehicle", "Repairs all visual and mechanical damage on the vehicle you're driving.",
+                           [] { repair(car()); note("Vehicle repaired."); }, c));
+    v.push_back(vm::button("Wash Vehicle", "Cleans the dirt and the scrape marks off the vehicle you're driving.",
+                           [] { wash(car()); note("Vehicle washed."); }, c));
+    v.push_back(vm::button("Cycle Seat", "Moves you to the next free seat, and back round to the driver's seat after the last one. "
+                           "Seats somebody else is in are skipped.", [] { g_seat.start(); }, c));
+    v.push_back(vm::sub("Modifications", "The styling packs this vehicle can take, and window tint (Experimental).", P_MODS));
+    v.push_back(vm::sub("Colours", "Paint this vehicle (Experimental).", P_COLOURS));
+    v.push_back(vm::sub("Liveries", "Pick one of the paint jobs this vehicle came with.", P_LIVERIES));
+    v.push_back(vm::sub("Extras", "Switch the optional parts this vehicle was built with on and off (Experimental).", P_EXTRAS));
+    v.push_back(vm::sub("Neon Lights", "Underglow colour, and the neons on or off (Experimental).", P_NEON));
+    v.push_back(vm::sub("Headlights", "Lights mode, full beam, interior light.", P_LIGHTS));
+    v.push_back(vm::sub("Wheels & Tyres", "Bulletproof tyres and drift tyres.", P_WHEELS));
+    v.push_back(vm::sub("Licence Plate", "Change what the plate says and which style it uses.", P_PLATE));
+    v.push_back(vm::sub("Doors", "Open, close and remove this vehicle's doors.", P_DOORS));
+    v.push_back(vm::sub("Windows", "Roll the windows up and down, or smash them.", P_WINDOWS));
+    std::vector<std::string> dirt = {"Spotless"};
+    for (int i = 1; i <= 15; ++i) dirt.push_back("Level " + std::to_string(i));
+    item d = vm::list("Dirt Level", "How dirty the vehicle looks, from spotless on the left to filthy on the right.", &o.dirt, dirt, [] {
+        const ent cc = car();
+        if (cc.ok()) fire("SET_VEHICLE_DIRT_LEVEL", {cc.a, cc.b, f32(static_cast<float>(o.dirt) / 15.0f)});
+    });
+    d.enabled = c;
+    v.push_back(d);
+    v.push_back(vm::check("Keep Vehicle Clean", "Washes dust and dirt off again as soon as it appears.", &o.keep_clean));
+    v.push_back(vm::check("Vehicle God Mode", "Stops your vehicle taking damage. Which kinds of damage it stops is up to the options below.", &o.god));
+    v.push_back(vm::sub("God Mode Options", "Choose which kinds of damage god mode turns off.", P_GOD));
+    v.push_back(vm::sub("Engine", "Start and stop the engine, keep it running after you get out, turn the power up, fuel.", P_ENGINE));
+    v.push_back(vm::sub("Handling", "Cap your speed, freeze the vehicle, flip it back onto its wheels, hide it, set the alarm off; "
+                        "boost, jump, nitro, flying car, drift, auto-drive.", P_HANDLING));
+    v.push_back(vm::sub("Damage", "Wreck the engine, nurse it back, and burst or fix the tyres.", P_DAMAGE));
+    v.push_back(vm::check("Delete Removed Doors", "When on, a door you rip off with Remove Door vanishes instead of being left lying in the road.",
+                          &o.delete_doors));
+}
+
+// A god mode part switched off while god mode is on: take everything back off, the rest is put on again at once.
+inline void god_option_changed() {
+    if (s_god.on.ok()) god_restore(s_god.on);
+    s_god.next = 0;
+}
+inline void page_god(std::vector<item> &v, bool p, bool x) {
+    (void)p; (void)x;
+    v.push_back(vm::check("Invincible", "Bullets, fire, explosions and collisions stop hurting the vehicle.", &o.god_inv, god_option_changed));
+    v.push_back(vm::check("Protect Engine", "The engine stops wearing out, and any damage it has already taken is undone.", &o.god_engine, god_option_changed));
+    v.push_back(vm::check("Prevent Visual Damage", "Keeps scratches and other damage marks off the paint.", &o.god_visual, god_option_changed));
+    v.push_back(vm::check("Strong Wheels", "Wheels stop bending out of shape and ruining the handling.", &o.god_wheels, god_option_changed));
+    v.push_back(vm::check("Bulletproof Tyres", "Tyres stop bursting when they are shot or scraped, on every vehicle you drive.", &o.god_tyres, god_option_changed));
+    v.push_back(vm::check("Auto Repair", "Repairs the vehicle every second. Best left off, it fixes the car out from under you.", &o.god_repair, god_option_changed));
+}
+
+inline void page_engine(std::vector<item> &v, bool p, bool x) {
+    (void)p;
+    const bool c = in_car();
+    status_item(v);
+    v.push_back(vm::check("Engine Always On", "Leaves the engine running when you get out, instead of the game switching it off behind you.",
+                          &o.engine_always));
+    v.push_back(vm::button("Toggle Engine On/Off", "Starts the engine if it is off, stops it if it is running.", [] {
+        const ent cc = car();
+        if (!cc.ok()) return;
+        auto set = [cc](bool on) {
+            fire("SET_VEHICLE_ENGINE_ON", {cc.a, cc.b, b64(on), 1, 0});
+            o.engine_running = on;
+            note(on ? "Engine started." : "Engine stopped.");
+        };
+        if (usable("GET_IS_VEHICLE_ENGINE_RUNNING"))
+            ask("GET_IS_VEHICLE_ENGINE_RUNNING", {cc.a, cc.b}, [set](bool ok, const uint64_t *r) { set(ok ? !(r[0] & 1) : !o.engine_running); });
+        else
+            set(!o.engine_running);
+    }, c));
+    v.push_back(vm::check("Enable Power Multiplier", std::string("Switches on the power multiplier picked below.") + vm::exp_note, &o.power_on, {}, x));
+    std::vector<std::string> pw;
+    for (int n : power_values) pw.push_back("x" + std::to_string(n));
+    v.push_back(vm::list("Engine Power Multiplier", "How many times the normal engine power your vehicle gets.", &o.power, pw, [] { s_power.next = 0; }));
+    v.push_back(vm::check("Infinite Fuel", std::string("Keeps the tank full.") + vm::exp_note, &o.fuel_inf, {}, x));
+    v.push_back(vm::button("Refill Fuel", std::string("") + vm::exp_note, [] { const ent cc = car(); fire("_SET_VEHICLE_FUEL_LEVEL", {cc.a, cc.b, f32(1.0f)}); }, c && x));
+    v.push_back(vm::button("Empty Fuel", std::string("") + vm::exp_note, [] { const ent cc = car(); fire("_SET_VEHICLE_FUEL_LEVEL", {cc.a, cc.b, f32(0.0f)}); }, c && x));
+}
+
+inline void page_handling(std::vector<item> &v, bool p, bool x) {
+    (void)p;
+    const bool c = in_car();
+    status_item(v);
+    v.push_back(vm::button("Speed Limiter: Set To Current Speed", std::string("Caps the vehicle at the speed you are doing right now.") + vm::exp_note, [] {
+        const ent cc = car();
+        if (tn::g_me.speed < 1.0f) { note("You are not moving. Get up to the speed you want to be capped at first, or use Custom Speed."); return; }
+        fire("SET_ENTITY_MAX_SPEED", {cc.a, cc.b, f32(tn::g_me.speed)});
+        note("Top speed is now " + std::to_string(static_cast<int>(tn::g_me.speed * 3.6f + 0.5f)) + " km/h.");
+    }, c && x));
+    v.push_back(vm::button("Speed Limiter: Reset", std::string("Takes the cap off again.") + vm::exp_note, [] {
+        const ent cc = car();
+        fire("SET_ENTITY_MAX_SPEED", {cc.a, cc.b, f32(500.01f)});
+        note("Your top speed is no longer capped.");
+    }, c && x));
+    v.push_back(vm::islider("Custom Speed (km/h)", "The top speed Speed Limiter: Custom Speed sets.", &o.limit_kmh, 10, 500, 10));
+    v.push_back(vm::button("Speed Limiter: Custom Speed", std::string("Caps the vehicle at the speed above.") + vm::exp_note, [] {
+        const ent cc = car();
+        fire("SET_ENTITY_MAX_SPEED", {cc.a, cc.b, f32(static_cast<float>(o.limit_kmh) / 3.6f)});
+        note("Top speed is now " + std::to_string(o.limit_kmh) + " km/h.");
+    }, c && x));
+    v.push_back(vm::check("Freeze Vehicle", "Pins the vehicle exactly where it is. It thaws out on its own when you get out.", &o.frozen, {}, c));
+    v.push_back(vm::button("Flip Vehicle", "Drops the vehicle back onto all four wheels, the right way up.",
+                           [] { flip(car()); note("Vehicle set back on its wheels."); }, c));
+    v.push_back(vm::check("Toggle Vehicle Visibility", "Makes the vehicle invisible. Visible again the moment you get out.", &o.invisible, [] {
+        note(o.invisible ? "Vehicle is now invisible." : "Vehicle is visible again.");
+    }, c));
+    v.push_back(vm::button("Toggle Vehicle Alarm", std::string("Sets the alarm off, or shuts it up if it is already going.") + vm::exp_note, [] {
+        const ent cc = car();
+        o.alarm = !o.alarm;
+        if (o.alarm) fire("START_VEHICLE_ALARM", {cc.a, cc.b});
+        else fire("SET_VEHICLE_ALARM", {cc.a, cc.b, 0});
+        note(o.alarm ? "Alarm going off." : "Alarm silenced.");
+    }, c && x));
+    // Extras from gta6-menu-base / VIMenu.
+    v.push_back(vm::islider("Top Speed Modifier (%)", "MODIFY_VEHICLE_TOP_SPEED as the scripts use it: 0 is stock.", &o.top_pct, -50, 500, 10, [] {
+        const ent cc = car();
+        if (cc.ok()) fire("MODIFY_VEHICLE_TOP_SPEED", {cc.a, cc.b, f32(static_cast<float>(o.top_pct))});
+    }));
+    v.push_back(vm::check("No Speed Cap", std::string("Lifts the vehicle's maximum speed.") + vm::exp_note, &o.no_cap, {}, x));
+    v.push_back(vm::fslider("Boost Speed (m/s)", "", &o.boost, 10, 150, 5));
+    v.push_back(vm::button("Speed Boost", "Launches the vehicle forward at the speed above.", [] {
+        const ent cc = car();
+        fire("SET_VEHICLE_FORWARD_SPEED", {cc.a, cc.b, f32(o.boost), 0});
+    }, c));
+    v.push_back(vm::button("Instant Stop", "Stops the vehicle dead.", [] {
+        const ent cc = car();
+        fire("SET_VEHICLE_FORWARD_SPEED", {cc.a, cc.b, f32(0.0f), 0});
+        set_velocity(cc, {});
+    }, c));
+    v.push_back(vm::fslider("Jump Strength (m/s)", "", &o.jump, 2, 30, 1));
+    v.push_back(vm::button("Vehicle Jump", "Throws the vehicle up in the air.", [] { jump(car()); }, c));
+    v.push_back(vm::check("Nitro", "Hold the key below (menu closed) to push the speed up to the nitro top speed.", &o.nitro));
+    std::vector<std::string> nk(std::begin(nitro_key_names), std::end(nitro_key_names));
+    v.push_back(vm::list("Nitro Key", "", &o.nitro_key, nk));
+    v.push_back(vm::fslider("Nitro Top Speed (m/s)", "", &o.nitro_max, 30, 150, 5));
+    v.push_back(vm::check("Flying Car", "No gravity: W/S fly along the camera, Space up, Left Ctrl down, Shift faster (menu closed); hovers otherwise.",
+                          &o.flying));
+    v.push_back(vm::fslider("Flying Speed (m/s)", "", &o.fly_speed, 5, 120, 5));
+    v.push_back(vm::check("Auto Flip", "Puts the vehicle back on its wheels whenever it ends up on its roof.", &o.auto_flip));
+    v.push_back(vm::check("Drift Mode", std::string("Lowers the tyre grip to the value below.") + vm::exp_note, &o.drift, {}, x));
+    v.push_back(vm::fslider("Drift Grip", "1 is the normal grip.", &o.grip, 0.1f, 1.0f, 0.1f, [] { s_drift.next = 0; }));
+    v.push_back(vm::fslider("Auto-Drive Speed (m/s)", "", &o.drive_speed, 5, 60, 5));
+    v.push_back(vm::button("Auto-Drive To Waypoint", std::string("The game drives you to the waypoint.") + vm::exp_note, [] { auto_drive(); }, c && x));
+    v.push_back(vm::button("Stop Auto-Drive", "Takes the wheel back.", [] {
+        fire("CLEAR_PED_TASKS", {tn::g_me.ped[0], tn::g_me.ped[1], 1, 0});
+    }, c));
+}
+
+inline void page_damage(std::vector<item> &v, bool p, bool x) {
+    (void)p;
+    const bool c = in_car();
+    status_item(v);
+    need_car_item(v);
+    item eh = vm::islider("Engine Health", "Sets how healthy the engine is, from dead on the left to perfect on the right.", &o.engine_health, 0, 10, 1, [] {
+        const ent cc = car();
+        if (cc.ok()) fire("SET_VEHICLE_ENGINE_HEALTH", {cc.a, cc.b, f32(static_cast<float>(o.engine_health) / 10.0f)});
+    });
+    eh.enabled = c;
+    v.push_back(eh);
+    v.push_back(vm::button(confirm_label("engine", "Destroy Engine"), "Kills the engine outright. Repairing the vehicle brings it back.", [] {
+        if (!confirmed("engine")) return;
+        const ent cc = car();
+        fire("SET_VEHICLE_ENGINE_HEALTH", {cc.a, cc.b, f32(0.0f)});
+        o.engine_health = 0;
+        note("Engine destroyed.");
+    }, c));
+    std::vector<std::string> ty = {"All Tyres"};
+    for (int i = 1; i <= 6; ++i) ty.push_back("Tyre #" + std::to_string(i));
+    v.push_back(vm::list("Fix / Destroy Tyres", "Pick a tyre, then Burst or Fix below.", &o.tyre, ty));
+    auto tyres = [](bool burst) {
+        const ent cc = car();
+        const int from = o.tyre == 0 ? 0 : o.tyre - 1, to = o.tyre == 0 ? 5 : o.tyre - 1;
+        for (int i = from; i <= to; ++i) {
+            if (burst) fire("SET_VEHICLE_TYRE_BURST", {cc.a, cc.b, i64(i), 1, f32(1000.0f)});
+            else fire("SET_VEHICLE_TYRE_FIXED", {cc.a, cc.b, i64(i)});
+        }
+        note(o.tyre == 0 ? (burst ? "All tyres burst." : "All tyres fixed.") : (burst ? "Tyre burst." : "Tyre fixed."));
+    };
+    v.push_back(vm::button("Burst Tyre", std::string("") + vm::exp_note, [tyres] { tyres(true); }, c && x));
+    v.push_back(vm::button("Fix Tyre", std::string("") + vm::exp_note, [tyres] { tyres(false); }, c && x));
+    v.push_back(vm::button(confirm_label("explode", "Explode Vehicle"), "Blows the vehicle up.", [] {
+        if (!confirmed("explode")) return;
+        const ent cc = car();
+        fire("EXPLODE_VEHICLE", {cc.a, cc.b, 1, 0, 0, 0});
+    }, c));
+}
+
+inline void page_mods(std::vector<item> &v, bool p, bool x) {
+    (void)p; (void)x;
+    status_item(v);
+    need_car_item(v);
+    recipe_list(v, "Mod Shop Styling", "A mod shop styling pack (fitted after a short wait).", "Mod Shop Styling", &o.styling);
+    recipe_list(v, "Ambient Styling", "The styling packs the game puts on street vehicles.", "Ambient Styling", &o.ambient);
+    recipe_list(v, "Window Tint", "How dark the windows are.", "Window Tint", &o.tint);
+}
+
+inline void page_colours(std::vector<item> &v, bool p, bool x) {
+    (void)p;
+    status_item(v);
+    need_car_item(v);
+    recipe_list(v, "Primary Colour", "The main body colour.", "Primary Paint", &o.primary);
+    recipe_list(v, "Secondary Colour", "The second body colour.", "Secondary Paint", &o.secondary);
+    recipe_list(v, "Premix Colour", "The game's ready-mixed paints.", "Premix Paint", &o.premix);
+    v.push_back(vm::check("Rainbow Paint", std::string("Cycles the primary colours.") + vm::exp_note, &o.rainbow, {}, x));
+    v.push_back(vm::fslider("Rainbow Speed (s)", "Seconds per colour (the game needs at least 2.6).", &o.rainbow_secs, 2.6f, 10.0f, 0.5f));
+}
+
+inline void page_extras(std::vector<item> &v, bool p, bool x) {
+    (void)p;
+    const bool c = in_car();
+    need_car_item(v);
+    for (int i = 1; i <= 14; ++i) {
+        item it = vm::check("Extra #" + std::to_string(i), "Switch this extra off (ticked) or on. The game does not name its extras, so try it and see.",
+                            &o.extra_off[i], [i] {
+            const ent cc = car();
+            fire("SET_VEHICLE_EXTRA", {cc.a, cc.b, i64(i), b64(o.extra_off[i])});
+        }, c && x);
+        v.push_back(it);
+    }
+}
+
+inline void page_neon(std::vector<item> &v, bool p, bool x) {
+    (void)p;
+    status_item(v);
+    need_car_item(v);
+    recipe_list(v, "Neon Colour", "What colour the neons glow.", "Neon", &o.neon);
+    v.push_back(vm::check("Neons Off", std::string("Switches this vehicle's neons off.") + vm::exp_note, &o.neon_off, {}, x));
+    v.push_back(vm::check("Rainbow Neon", std::string("Cycles the neon colours.") + vm::exp_note, &o.rainbow_neon, {}, x));
+}
+
+inline void page_lights(std::vector<item> &v, bool p, bool x) {
+    (void)p;
+    const bool c = in_car();
+    need_car_item(v);
+    item l = vm::list("Lights", "Leaves the lights to the game, forces them off, or forces them on.", &o.lights, {"Automatic", "Off", "On"}, [] {
+        const ent cc = car();
+        if (cc.ok()) fire("SET_VEHICLE_LIGHTS", {cc.a, cc.b, i64(o.lights)});
+    });
+    l.enabled = c;
+    v.push_back(l);
+    v.push_back(vm::check("Full Beam", std::string("") + vm::exp_note, &o.fullbeam, {}, x));
+    v.push_back(vm::check("Interior Light", std::string("") + vm::exp_note, &o.interior, {}, x));
+}
+
+inline void page_wheels(std::vector<item> &v, bool p, bool x) {
+    (void)p;
+    const bool c = in_car();
+    need_car_item(v);
+    v.push_back(vm::check("Bulletproof Tyres", "Stops these tyres bursting when they are shot or scraped. Applies to this vehicle only.", &o.bp_tyres, [] {
+        const ent cc = car();
+        fire("SET_VEHICLE_TYRES_CAN_BURST", {cc.a, cc.b, b64(!o.bp_tyres)});
+    }, c && !o.god));
+    v.push_back(vm::check("Drift Tyres", std::string("Low grip tyres that make the back end step out (grip from Handling, Drift Grip).") + vm::exp_note,
+                          &o.drift_tyres, {}, c && x));
+}
+
+inline bool g_lock_cur = false;
+inline void page_doors(std::vector<item> &v, int t) {
+    const ent d = door_target(t);
+    const bool ok = d.ok();
+    if (!ok) v.push_back(vm::button(t ? "You have not marked a personal vehicle yet." : "Not In A Vehicle", "", {}, false));
+    for (int i = 0; i < 8; ++i) {
+        v.push_back(vm::check(door_names[i], "Open or close this door.", &o.door_open[t][i], [t, i] {
+            const ent e = door_target(t);
+            if (o.door_open[t][i]) fire("SET_VEHICLE_DOOR_OPEN", {e.a, e.b, i64(i), 0, 0});
+            else fire("SET_VEHICLE_DOOR_SHUT", {e.a, e.b, i64(i), 1});
+        }, ok));
+    }
+    v.push_back(vm::button("Open All Doors", "Opens every door this vehicle has, including the hood and trunk.", [t] {
+        const ent e = door_target(t);
+        for (int i = 0; i < 8; ++i) { fire("SET_VEHICLE_DOOR_OPEN", {e.a, e.b, i64(i), 0, 0}); o.door_open[t][i] = true; }
+    }, ok));
+    v.push_back(vm::button("Close All Doors", "Shuts every door this vehicle has.", [t] {
+        const ent e = door_target(t);
+        fire("SET_VEHICLE_DOORS_SHUT", {e.a, e.b, 1});
+        for (auto &b : o.door_open[t]) b = false;
+    }, ok));
+    if (t == 0) {
+        v.push_back(vm::check("Lock Doors", "Locks or unlocks the vehicle you are in.", &g_lock_cur, [] {
+            const ent e = car();
+            fire("SET_VEHICLE_DOORS_LOCKED", {e.a, e.b, g_lock_cur ? 2ull : 1ull});
+        }, ok));
+        std::vector<std::string> dn(std::begin(door_names), std::end(door_names));
+        v.push_back(vm::list("Door To Remove", "", &o.remove_door, dn));
+        v.push_back(vm::button(confirm_label("rmdoor", "Remove Door"), "Rips the chosen door off the vehicle. Repairing the vehicle puts it back.", [] {
+            if (!confirmed("rmdoor")) return;
+            const ent e = car();
+            fire("SET_VEHICLE_DOOR_BROKEN", {e.a, e.b, i64(o.remove_door), b64(o.delete_doors)});
+        }, ok));
+    }
+}
+
+inline void page_windows(std::vector<item> &v, int t, bool x) {
+    const ent d = door_target(t);
+    const bool ok = d.ok();
+    if (!ok) v.push_back(vm::button(t ? "You have not marked a personal vehicle yet." : "Not In A Vehicle", "", {}, false));
+    for (int i = 0; i < 4; ++i) {
+        item it = vm::list(window_names[i], std::string("Pick whether this window goes up or down.") + vm::exp_note, &o.window_down[t][i],
+                           {"Roll Up", "Roll Down"}, [t, i] {
+            const ent e = door_target(t);
+            fire(o.window_down[t][i] ? "ROLL_DOWN_WINDOW" : "ROLL_UP_WINDOW", {e.a, e.b, i64(i)});
+        });
+        it.enabled = ok && x;
+        v.push_back(it);
+    }
+    v.push_back(vm::button("Roll Down All Windows", std::string("Winds every window all the way down.") + vm::exp_note, [t] {
+        const ent e = door_target(t);
+        fire("ROLL_DOWN_WINDOWS", {e.a, e.b});
+        for (auto &w : o.window_down[t]) w = 1;
+    }, ok && x));
+    v.push_back(vm::button("Roll Up All Windows", std::string("Winds every window all the way up.") + vm::exp_note, [t] {
+        const ent e = door_target(t);
+        for (int i = 0; i < 4; ++i) fire("ROLL_UP_WINDOW", {e.a, e.b, i64(i)});
+        for (auto &w : o.window_down[t]) w = 0;
+    }, ok && x));
+    if (t == 0)
+        v.push_back(vm::button(confirm_label("smash", "Smash All Windows"), "Breaks every window. Repairing the vehicle puts them back.", [] {
+            if (!confirmed("smash")) return;
+            const ent e = car();
+            for (int i = 0; i < 4; ++i) fire("REMOVE_VEHICLE_WINDOW", {e.a, e.b, i64(i)});
+        }, ok));
+}
+
+// ---------------------------------------------------------------- pages: Vehicle Spawner
+
+inline int g_vcat = 0;
+inline void page_spawner(std::vector<item> &v, bool p, bool x) {
+    status_item(v);
+    v.push_back(vm::sub("Spawn Vehicle By Category", "Spawn a vehicle from a list of vehicle categories.", P_SPAWN_CATS));
+    v.push_back(vm::button("Spawn Vehicle By Name", "Spawn a vehicle by typing its model name.", [] {
+        g_search.buf.clear();
+        open_page(P_SPAWN_NAME);
+    }));
+    v.push_back(vm::check("Spawn Inside Vehicle", "When turned on, spawns you inside of the vehicle. Turn it off and it will spawn the car in front of you instead.",
+                          &g_spawn.inside));
+    v.push_back(vm::check("Replace Previous Vehicle", std::string("Delete the vehicle you spawned last when you spawn a new one.") + vm::exp_note,
+                          &g_spawn.replace));
+    if (!x) v.push_back(vm::button("(spawning needs Experimental, Misc Settings)", "", {}, false));
+    (void)p;
+}
+inline void page_spawn_cats(std::vector<item> &v, bool p, bool x) {
+    (void)p; (void)x;
+    for (int i = 0; i < static_cast<int>(sizeof(tn::vehicle_categories) / sizeof(tn::vehicle_categories[0])); ++i) {
+        item it = vm::button(tn::vehicle_categories[i], std::string("Spawn a vehicle from the ") + tn::vehicle_categories[i] + " category.",
+                             [i] { g_vcat = i; open_page(P_SPAWN_LIST); });
+        it.right = "\xE2\x86\x92";
+        v.push_back(it);
+    }
+}
+inline void spawn_button(std::vector<item> &v, const tn::vehicle_model &m, bool p, bool x) {
+    const uint64_t id = m.id;
+    const std::string label = m.label;
+    v.push_back(vm::button(m.label, std::string(m.name) + (m.high ? "" : " (name not confirmed)") + "." + vm::exp_note,
+                           [id, label] { g_spawn.start(id, label); }, p && x && g_spawn.step == 0));
+}
+inline void page_spawn_list(std::vector<item> &v, bool p, bool x) {
+    status_item(v);
+    for (const auto &m : tn::vehicle_models)
+        if (std::strcmp(m.category, tn::vehicle_categories[g_vcat]) == 0) spawn_button(v, m, p, x);
+}
+inline void page_spawn_name(std::vector<item> &v, bool p, bool x) {
+    g_search.poll();
+    status_item(v);
+    typed_line(v, g_search, "Model name");
+    const std::string t = lower(trim(g_search.buf));
+    if (!t.empty()) {
+        v.push_back(vm::button("Spawn \"" + t + "\"", std::string("Spawns the model with exactly this name.") + vm::exp_note, [t] {
+            g_spawn.start(tn::model_id(t.c_str()), t);
+        }, p && x && g_spawn.step == 0));
+        int n = 0;
+        for (const auto &m : tn::vehicle_models) {
+            if (lower(m.name).find(t) == std::string::npos && lower(m.label).find(t) == std::string::npos) continue;
+            spawn_button(v, m, p, x);
+            if (++n >= 40) break;
+        }
+    }
+}
+
+// ---------------------------------------------------------------- pages: Saved Vehicles
+
+inline std::string gcat_name(int i) {
+    return i >= 0 && i < static_cast<int>(g_gcats.size()) ? g_gcats[static_cast<size_t>(i)] : std::string();
+}
+inline void page_saved(std::vector<item> &v, bool p, bool x) {
+    (void)p; (void)x;
+    status_item(v);
+    v.push_back(vm::button("Save Current Vehicle", "Stores the vehicle you are driving, with the paint and styling this menu put on it, on this computer.", [] {
+        g_gcat = -1;
+        open_text("Give this vehicle a name", g_car_model ? model_label(g_car_model) : "", [](const std::string &s) { save_current_vehicle(s); });
+    }, in_car()));
+    v.push_back(vm::button("Create Category", "Make a new group to sort your saved vehicles into.", [] {
+        open_text("Category name", "", [](const std::string &s) {
+            const std::string n = clean(s);
+            if (n.empty()) return;
+            for (const auto &c : g_gcats)
+                if (lower(c) == lower(n)) { note("You already have a category called " + n + "."); return; }
+            g_gcats.push_back(n);
+            save_garage();
+            note("Created the " + n + " category.");
+        });
+    }));
+    auto count = [](const std::string &cat) {
+        int n = 0;
+        for (const auto &s : g_garage) n += s.cat == cat ? 1 : 0;
+        return n;
+    };
+    for (int i = -1; i < static_cast<int>(g_gcats.size()); ++i) {
+        const std::string name = i < 0 ? "Uncategorised" : g_gcats[static_cast<size_t>(i)];
+        item it = vm::button(name, "The " + std::to_string(count(gcat_name(i))) + " vehicle(s) you saved into this category.",
+                             [i] { g_gcat = i; open_page(P_SAVED_CAT); });
+        it.right = std::to_string(count(gcat_name(i)));
+        v.push_back(it);
+    }
+}
+inline void page_saved_cat(std::vector<item> &v, bool p, bool x) {
+    (void)p; (void)x;
+    status_item(v);
+    const std::string cat = gcat_name(g_gcat);
+    if (g_gcat >= 0) {
+        v.push_back(vm::button("Edit Category", "Give this category a different name. The vehicles in it come along.", [] {
+            open_text("Category name", gcat_name(g_gcat), [](const std::string &s) {
+                const std::string n = clean(s), old = gcat_name(g_gcat);
+                if (n.empty() || old.empty()) return;
+                for (auto &sv : g_garage) if (sv.cat == old) sv.cat = n;
+                g_gcats[static_cast<size_t>(g_gcat)] = n;
+                save_garage();
+                note("That category is now " + n + ".");
+            });
+        }));
+        v.push_back(vm::button(confirm_label("delgcat", "Delete Category"), "Removes this category. The vehicles in it move to Uncategorised.", [] {
+            if (!confirmed("delgcat")) return;
+            const std::string old = gcat_name(g_gcat);
+            for (auto &sv : g_garage) if (sv.cat == old) sv.cat.clear();
+            g_gcats.erase(g_gcats.begin() + g_gcat);
+            save_garage();
+            note("Category deleted.");
+            close_page();
+        }));
+    }
+    bool any = false;
+    for (int i = 0; i < static_cast<int>(g_garage.size()); ++i) {
+        const auto &s = g_garage[static_cast<size_t>(i)];
+        if (s.cat != cat) continue;
+        any = true;
+        item it = vm::button(s.name, "A " + model_label(s.model) + ". Press enter for what you can do with it.",
+                             [i] { g_gveh = i; open_page(P_SAVED_VEH); });
+        it.right = "\xE2\x86\x92";
+        v.push_back(it);
+    }
+    if (!any) v.push_back(vm::button("Nothing Saved Yet", "Get into a vehicle you like and use Save Current Vehicle, and it will show up here.", {}, false));
+}
+inline void page_saved_veh(std::vector<item> &v, bool p, bool x) {
+    status_item(v);
+    if (g_gveh < 0 || g_gveh >= static_cast<int>(g_garage.size())) { v.push_back(vm::button("(gone)", "", {}, false)); return; }
+    const saved_vehicle s = g_garage[static_cast<size_t>(g_gveh)];
+    v.push_back(vm::button(s.name, model_label(s.model) + ", " + std::to_string(s.looks.size()) + " look option(s).", {}, false));
+    v.push_back(vm::button("Spawn Vehicle", std::string("Brings this vehicle back as you saved it.") + vm::exp_note, [s] {
+        g_spawn.start(s.model, s.name, s.looks);
+    }, p && x && g_spawn.step == 0));
+    v.push_back(vm::button("Edit", "Give this saved vehicle a different name.", [] {
+        open_text("Give this vehicle a name", g_garage[static_cast<size_t>(g_gveh)].name, [](const std::string &t) {
+            const std::string n = clean(t);
+            if (n.empty() || g_gveh < 0 || g_gveh >= static_cast<int>(g_garage.size())) return;
+            if (garage_name_taken(n, g_gveh)) { note("You already have a saved vehicle called " + n + "."); return; }
+            g_garage[static_cast<size_t>(g_gveh)].name = n;
+            save_garage();
+            note("Saved as " + n + ".");
+        });
+    }));
+    v.push_back(vm::button("Duplicate", "Saves a second copy of this vehicle under another name, leaving this one alone.", [s] {
+        open_text("Name for the copy of " + s.name, s.name + " 2", [s](const std::string &t) {
+            const std::string n = clean(t);
+            if (n.empty()) return;
+            if (garage_name_taken(n)) { note("You already have a saved vehicle called " + n + "."); return; }
+            saved_vehicle c = s;
+            c.name = n;
+            g_garage.push_back(c);
+            save_garage();
+            note("Copied to " + n + ".");
+        });
+    }));
+    std::vector<std::string> cats = {"Uncategorised"};
+    for (const auto &c : g_gcats) cats.push_back(c);
+    g_gmove = 0;
+    for (int i = 0; i < static_cast<int>(g_gcats.size()); ++i)
+        if (g_gcats[static_cast<size_t>(i)] == s.cat) g_gmove = i + 1;
+    v.push_back(vm::list("Move To Category", "Put this vehicle into a different category.", &g_gmove, cats, [] {
+        g_garage[static_cast<size_t>(g_gveh)].cat = g_gmove == 0 ? std::string() : g_gcats[static_cast<size_t>(g_gmove - 1)];
+        save_garage();
+        note("Moved to " + (g_gmove == 0 ? std::string("Uncategorised") : g_gcats[static_cast<size_t>(g_gmove - 1)]) + ".");
+    }));
+    v.push_back(vm::button(confirm_label("replveh", "Replace With Current Vehicle"),
+                           "Overwrites this save with the vehicle you are driving right now, keeping the name and the category.", [s] {
+        if (!confirmed("replveh")) return;
+        save_current_vehicle(s.name, g_gveh);
+    }, in_car()));
+    v.push_back(vm::button(confirm_label("delsaved", "Delete"), "Forgets this saved vehicle for good.", [] {
+        if (!confirmed("delsaved")) return;
+        g_garage.erase(g_garage.begin() + g_gveh);
+        g_gveh = -1;
+        save_garage();
+        note("Saved vehicle deleted.");
+        close_page();
+    }));
+}
+
+// ---------------------------------------------------------------- pages: Personal Vehicle
+
+inline void page_pv(std::vector<item> &v, bool p, bool x) {
+    status_item(v);
+    const bool has = g_pv.ok();
+    v.push_back(vm::button("Set Current Vehicle", "Marks the vehicle you are driving as your personal vehicle.", [] {
+        g_pv = car();
+        g_pv_model = g_car_model;
+        note(model_label(g_pv_model) + " is now your personal vehicle.");
+    }, in_car()));
+    item cur = vm::button("Current Vehicle", has ? "" : "You have not marked a vehicle yet. Spawn one, get in it, and pick Set Current Vehicle above.", {}, false);
+    cur.right = has ? model_label(g_pv_model) : "None";
+    v.push_back(cur);
+    v.push_back(vm::button("Kick Everyone Out", "Everybody in your personal vehicle gets out (you too, if you are in it).", [] {
+        fire("TASK_EVERYONE_LEAVE_VEHICLE", {g_pv.a, g_pv.b, 0});
+    }, has));
+    v.push_back(vm::button(confirm_label("delpv", "Delete Vehicle"), std::string("Removes your personal vehicle from the world, wherever it happens to be.") + vm::exp_note, [] {
+        if (!confirmed("delpv")) return;
+        const ent pv = g_pv;
+        forget(pv);
+        delete_vehicle(pv);
+        note("Your personal vehicle has been deleted.");
+    }, has && x));
+    v.push_back(vm::button("Forget Vehicle", "Stops treating this vehicle as yours. The vehicle itself is left where it is.", [] {
+        g_pv = {};
+        note("That is no longer your personal vehicle.");
+    }, has));
+    v.push_back(vm::check("Lock Doors", "Locks or unlocks your personal vehicle from wherever you are.", &g_pv_locked, [] {
+        fire("SET_VEHICLE_DOORS_LOCKED", {g_pv.a, g_pv.b, g_pv_locked ? 2ull : 1ull});
+        note(g_pv_locked ? "Your vehicle is now locked." : "Your vehicle is now unlocked.");
+    }, has));
+    v.push_back(vm::check("Engine", "Starts or stops your personal vehicle's engine, wherever it is parked.", &g_pv_engine, [] {
+        fire("SET_VEHICLE_ENGINE_ON", {g_pv.a, g_pv.b, b64(g_pv_engine), 1, 0});
+        note(g_pv_engine ? "Your vehicle's engine is running." : "Your vehicle's engine is off.");
+    }, has));
+    item l = vm::list("Lights", "Leaves your vehicle's lights to the game, forces them off, or forces them on.", &g_pv_lights, {"Automatic", "Off", "On"}, [] {
+        fire("SET_VEHICLE_LIGHTS", {g_pv.a, g_pv.b, i64(g_pv_lights)});
+    });
+    l.enabled = has;
+    v.push_back(l);
+    v.push_back(vm::sub("Doors", "Opens and closes the doors, bonnet and boot of your personal vehicle from a distance.", P_PV_DOORS));
+    v.push_back(vm::sub("Windows", "Winds the windows of your personal vehicle up or down from a distance.", P_PV_WINDOWS));
+    v.push_back(vm::button(confirm_label("explpv", "Explode Vehicle"), "Blows your personal vehicle up where it stands, and forgets it afterwards.", [] {
+        if (!confirmed("explpv")) return;
+        const ent pv = g_pv;
+        fire("EXPLODE_VEHICLE", {pv.a, pv.b, 1, 0, 0, 0});
+        forget(pv);
+        note("Your personal vehicle has been blown up.");
+    }, has));
+    v.push_back(vm::button("Teleport Vehicle To Me", "Brings your personal vehicle next to you.", [] {
+        vec at = tn::ahead(5.0f);
+        set_coords(g_pv, at);
+    }, has && p));
+    v.push_back(vm::button("Teleport Into Vehicle", "Puts you in its driver's seat.", [] {
+        fire("SET_PED_INTO_VEHICLE", {tn::g_me.ped[0], tn::g_me.ped[1], g_pv.a, g_pv.b, i64(-1)});
+    }, has && p));
+    (void)x;
+}
+
+// ---------------------------------------------------------------- pages: Teleport Options
+
+inline bool g_auto_wp = false;
+inline float g_fwd = 10.0f;
+inline DWORD g_auto_wp_next = 0;
+
+inline void page_tp(std::vector<item> &v, bool p, bool x) {
+    status_item(v);
+    v.push_back(vm::button("Teleport To Waypoint", std::string("Teleports you to your set waypoint on the map.") + vm::exp_note,
+                           [] { teleport_to_waypoint(); }, p && x && !g_wp_busy && g_tp.step == 0));
+    v.push_back(vm::button("Teleport To Coords", "Teleports you to the coords you type in.", [] {
+        g_coords.buf.clear();
+        open_page(P_TP_COORDS);
+    }));
+    v.push_back(vm::sub("Teleport Categories", "Your own saved positions and the map's places, by category.", P_TP_CATS));
+    v.push_back(vm::button("Create Category", "Creates a teleportation category.", [] {
+        open_text("Name of the category you are creating", "", [](const std::string &s) {
+            const std::string n = clean(s);
+            if (n.empty()) return;
+            for (const auto &c : g_tcats) if (lower(c.name) == lower(n)) { note("Something with that name already exists."); return; }
+            g_tcats.push_back({n, {}});
+            save_teleports();
+            note("Created the " + n + " category.");
+        });
+    }));
+    v.push_back(vm::button("Create Position", "Saves where you are into a category (the one you opened last, or \"Saved\").", [] {
+        const std::string cat = g_tcat_user && g_tcat >= 0 && g_tcat < static_cast<int>(g_tcats.size()) ? g_tcats[static_cast<size_t>(g_tcat)].name : "Saved";
+        open_text("Name of the position you are creating", "", [cat](const std::string &s) {
+            const std::string n = clean(s);
+            if (n.empty()) return;
+            tcat_named(cat).pos.push_back({n, tn::g_me.pos, tn::g_me.heading});
+            save_teleports();
+            note("Saved " + n + " in " + cat + ".");
+        });
+    }, p));
+    v.push_back(vm::sub("Delete Category", "Pick a category and press enter to delete it.", P_TP_DEL_CAT));
+    v.push_back(vm::sub("Delete Position", "Pick a position and press enter to delete it.", P_TP_DEL_POS));
+    item k = vm::list("Teleport Key", "What your teleport key does (menu closed).", &g_tp_key_mode, {"Disabled", "To Waypoint", "To Coords"},
+                      [] { save_teleports(); });
+    v.push_back(k);
+    std::vector<std::string> keys(std::begin(tp_key_names), std::end(tp_key_names));
+    v.push_back(vm::list("Teleport Key Binding", "Which key is the teleport key.", &g_tp_key, keys, [] { save_teleports(); }));
+    // Extras (gta6-menu-base).
+    v.push_back(vm::check("Auto Teleport To Waypoint", std::string("Teleports you as soon as you set a waypoint, then clears it.") + vm::exp_note,
+                          &g_auto_wp, {}, x));
+    v.push_back(vm::fslider("Forward Distance (m)", "", &g_fwd, 2, 100, 2));
+    v.push_back(vm::button("Teleport Forward", "Moves you ahead by the distance above, onto the ground there.", [] {
+        const vec at = tn::ahead(g_fwd);
+        g_tp.go(at, false, tn::g_me.pos.z + 5.0f, true);
+    }, p && g_tp.step == 0));
+    v.push_back(vm::button("Teleport 50 m Up", "", [] { g_tp.go({tn::g_me.pos.x, tn::g_me.pos.y, tn::g_me.pos.z + 50.0f}, true); }, p));
+    v.push_back(vm::button("Teleport To Nearest Person", "Next to the closest person within 100 m.", [] { teleport_to_nearest_person(); }, p));
+    v.push_back(vm::button("Teleport Into Last Vehicle", "Back in the driver's seat of the vehicle you used last.", [] { into_last_vehicle(); }, p));
+}
+
+inline void page_tp_coords(std::vector<item> &v, bool p, bool x) {
+    (void)x;
+    g_coords.poll();
+    status_item(v);
+    typed_line(v, g_coords, "X Y Z");
+    v.push_back(vm::button("Teleport", "Type three numbers separated by a comma or a space (leave Z out for the ground there).",
+                           [] { teleport_to_coords(g_coords.buf); }, p && g_tp.step == 0));
+    v.push_back(vm::button("Use My Position", "Fills in where you are.", [] {
+        char b[96];
+        sprintf_s(b, "%.1f %.1f %.1f", tn::g_me.pos.x, tn::g_me.pos.y, tn::g_me.pos.z);
+        g_coords.buf = b;
+    }, p));
+    v.push_back(vm::button("Clear", "", [] { g_coords.buf.clear(); }));
+}
+
+inline void page_tp_cats(std::vector<item> &v, bool p, bool x) {
+    (void)p; (void)x;
+    v.push_back(vm::button("Search All Places", "Type part of a place's name.", [] { g_search.buf.clear(); open_page(P_TP_SEARCH); }));
+    if (g_tcats.empty() && place_cat_count() == 0) v.push_back(vm::button("No Categories", "", {}, false));
+    for (int i = 0; i < static_cast<int>(g_tcats.size()); ++i) {
+        item it = vm::button(g_tcats[static_cast<size_t>(i)].name, "Your own positions.", [i] { g_tcat = i; g_tcat_user = true; open_page(P_TP_CAT); });
+        it.right = std::to_string(g_tcats[static_cast<size_t>(i)].pos.size());
+        v.push_back(it);
+    }
+    for (int i = 0; i < place_cat_count(); ++i) {
+        int n = 0;
+        for (const auto &pl : data::places) n += std::strcmp(pl.category, data::place_categories[i]) == 0 ? 1 : 0;
+        item it = vm::button(std::string("Map: ") + data::place_categories[i], "Places on the map.", [i] { g_tcat = i; g_tcat_user = false; open_page(P_TP_CAT); });
+        it.right = std::to_string(n);
+        v.push_back(it);
+    }
+}
+inline void place_button(std::vector<item> &v, const std::string &name, vec at, bool p) {
+    char r[64];
+    sprintf_s(r, "%.0f %.0f", at.x, at.y);
+    item it = vm::button(name, "Teleports you there.", [at] { g_tp.go(at, at.z != 0.0f); }, p);
+    it.right = r;
+    v.push_back(it);
+}
+inline void page_tp_cat(std::vector<item> &v, bool p, bool x) {
+    (void)x;
+    status_item(v);
+    if (g_tcat_user) {
+        if (g_tcat < 0 || g_tcat >= static_cast<int>(g_tcats.size())) return;
+        const user_cat &c = g_tcats[static_cast<size_t>(g_tcat)];
+        if (c.pos.empty()) v.push_back(vm::button("No Locations", "This category has no locations in it.", {}, false));
+        for (const auto &ps : c.pos) place_button(v, ps.name, ps.at, p);
+        return;
+    }
+    if (g_tcat < 0 || g_tcat >= place_cat_count()) return;
+    for (const auto &pl : data::places)
+        if (std::strcmp(pl.category, data::place_categories[g_tcat]) == 0) place_button(v, pl.name, {pl.x, pl.y, pl.z}, p);
+}
+inline void page_tp_search(std::vector<item> &v, bool p, bool x) {
+    (void)x;
+    g_search.poll();
+    typed_line(v, g_search, "Search");
+    const std::string t = lower(trim(g_search.buf));
+    if (t.empty()) return;
+    int n = 0;
+    for (const auto &c : g_tcats)
+        for (const auto &ps : c.pos)
+            if (lower(ps.name).find(t) != std::string::npos && n++ < 60) place_button(v, ps.name, ps.at, p);
+    for (int i = 0; i < place_count(); ++i) {
+        const auto &pl = data::places[i];
+        if (lower(pl.name).find(t) != std::string::npos && n++ < 60) place_button(v, pl.name, {pl.x, pl.y, pl.z}, p);
+    }
+    if (!n) v.push_back(vm::button("No Locations", "", {}, false));
+}
+inline void page_tp_del_cat(std::vector<item> &v, bool p, bool x) {
+    (void)p; (void)x;
+    status_item(v);
+    if (g_tcats.empty()) v.push_back(vm::button("No Categories", "You have no categories of your own.", {}, false));
+    for (int i = 0; i < static_cast<int>(g_tcats.size()); ++i) {
+        const std::string key = "deltcat" + std::to_string(i), name = g_tcats[static_cast<size_t>(i)].name;
+        v.push_back(vm::button(confirm_label(key, name), "Deletes this category and every position in it.", [i, key] {
+            if (!confirmed(key)) return;
+            g_tcats.erase(g_tcats.begin() + i);
+            save_teleports();
+            note("Deleted.");
+        }));
+    }
+}
+inline void page_tp_del_pos(std::vector<item> &v, bool p, bool x) {
+    (void)p; (void)x;
+    if (g_tcats.empty()) v.push_back(vm::button("No Categories", "", {}, false));
+    for (int i = 0; i < static_cast<int>(g_tcats.size()); ++i) {
+        item it = vm::button(g_tcats[static_cast<size_t>(i)].name, "", [i] { g_tdel = i; open_page(P_TP_DEL_POS_IN); });
+        it.right = std::to_string(g_tcats[static_cast<size_t>(i)].pos.size());
+        v.push_back(it);
+    }
+}
+inline void page_tp_del_pos_in(std::vector<item> &v, bool p, bool x) {
+    (void)p; (void)x;
+    status_item(v);
+    if (g_tdel < 0 || g_tdel >= static_cast<int>(g_tcats.size())) return;
+    auto &c = g_tcats[static_cast<size_t>(g_tdel)];
+    if (c.pos.empty()) v.push_back(vm::button("No Locations", "", {}, false));
+    for (int i = 0; i < static_cast<int>(c.pos.size()); ++i) {
+        const std::string key = "deltpos" + std::to_string(i);
+        v.push_back(vm::button(confirm_label(key, c.pos[static_cast<size_t>(i)].name), "Deletes this position.", [i, key] {
+            if (!confirmed(key)) return;
+            auto &cc = g_tcats[static_cast<size_t>(g_tdel)];
+            if (i < static_cast<int>(cc.pos.size())) cc.pos.erase(cc.pos.begin() + i);
+            save_teleports();
+            note("Deleted.");
+        }));
+    }
+}
+
+inline void page_text(std::vector<item> &v, bool p, bool x) {
+    (void)p; (void)x;
+    g_text.t.poll();
+    v.push_back(vm::button(g_text.prompt, "Type with the keyboard; Delete erases the last character.", {}, false));
+    typed_line(v, g_text.t, "Text");
+    v.push_back(vm::button("OK", "", [] {
+        auto ok = g_text.ok;
+        const std::string s = g_text.t.buf;
+        close_page();
+        if (ok) ok(s);
+    }));
+    v.push_back(vm::button("Clear", "", [] { g_text.t.buf.clear(); }));
+    v.push_back(vm::button("Cancel", "", [] { close_page(); }));
+}
+
+// Auto teleport to waypoint (polled while on).
+inline void auto_wp_tick() {
+    if (!g_auto_wp || !exp_on() || g_wp_busy || g_tp.step || GetTickCount() < g_auto_wp_next) return;
+    g_auto_wp_next = GetTickCount() + 700;
+    teleport_to_waypoint(true);
+}
+
+// ---------------------------------------------------------------- registration
+
+inline bool reg_pages = [] {
+    using pb = vm::page_builder;
+    auto reg = [](int id, const char *title, pb b) { vm::register_page(id, title, std::move(b)); };
+    reg(P_VRO, "Vehicle Related Options", page_vro);
+    reg(P_VOPT, "Vehicle Options", page_vopt);
+    reg(P_MODS, "Vehicle Modifications", page_mods);
+    reg(P_COLOURS, "Vehicle Colours", page_colours);
+    reg(P_LIVERIES, "Vehicle Liveries", [](std::vector<item> &v, bool, bool) { nothing_here(v); });
+    reg(P_EXTRAS, "Vehicle Extras", page_extras);
+    reg(P_NEON, "Vehicle Neon Lights", page_neon);
+    reg(P_LIGHTS, "Vehicle Headlights", page_lights);
+    reg(P_WHEELS, "Vehicle Wheels & Tyres", page_wheels);
+    reg(P_PLATE, "Vehicle Licence Plate", [](std::vector<item> &v, bool, bool) { nothing_here(v); });
+    reg(P_DOORS, "Vehicle Doors", [](std::vector<item> &v, bool, bool) { page_doors(v, 0); });
+    reg(P_WINDOWS, "Vehicle Windows", [](std::vector<item> &v, bool, bool x) { page_windows(v, 0, x); });
+    reg(P_GOD, "Vehicle God Mode Options", page_god);
+    reg(P_ENGINE, "Engine Options", page_engine);
+    reg(P_HANDLING, "Handling Options", page_handling);
+    reg(P_DAMAGE, "Damage Options", page_damage);
+    reg(P_SPAWNER, "Vehicle Spawner", page_spawner);
+    reg(P_SPAWN_CATS, "Spawn Vehicle By Category", page_spawn_cats);
+    reg(P_SPAWN_LIST, "Vehicle Spawner", page_spawn_list);
+    reg(P_SPAWN_NAME, "Spawn Vehicle By Name", page_spawn_name);
+    reg(P_SAVED, "Saved Vehicles", page_saved);
+    reg(P_SAVED_CAT, "Saved Vehicles", page_saved_cat);
+    reg(P_SAVED_VEH, "Saved Vehicle", page_saved_veh);
+    reg(P_PV, "Personal Vehicle", page_pv);
+    reg(P_PV_DOORS, "Personal Vehicle Doors", [](std::vector<item> &v, bool, bool) { page_doors(v, 1); });
+    reg(P_PV_WINDOWS, "Personal Vehicle Windows", [](std::vector<item> &v, bool, bool x) { page_windows(v, 1, x); });
+    reg(P_TP, "Teleport Options", page_tp);
+    reg(P_TP_COORDS, "Teleport To Coords", page_tp_coords);
+    reg(P_TP_CATS, "Teleport Categories", page_tp_cats);
+    reg(P_TP_CAT, "Teleport Categories", page_tp_cat);
+    reg(P_TP_SEARCH, "Search Places", page_tp_search);
+    reg(P_TP_DEL_CAT, "Delete Category", page_tp_del_cat);
+    reg(P_TP_DEL_POS, "Delete Position", page_tp_del_pos);
+    reg(P_TP_DEL_POS_IN, "Delete Position", page_tp_del_pos_in);
+    reg(P_TEXT, "Enter Text", page_text);
+    return true;
+}();
+
+inline bool reg_main = vm::register_main([](std::vector<item> &v, bool p, bool x) {
+    (void)p; (void)x;
+    v.push_back(vm::sub("Vehicle Related Options", "Vehicle Options, Vehicle Spawner, Saved Vehicles, Personal Vehicle.", P_VRO));
+    v.push_back(vm::sub("Teleport Options", "Waypoint, coords, categories with saved positions, teleport key.", P_TP));
+});
+
+inline bool reg_tick = vm::register_tick([] {
+    tick();
+    auto_wp_tick();
+});
+
+} // namespace vx::vi::vehicle
