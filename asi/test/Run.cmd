@@ -30,8 +30,19 @@ if not "%IMAGE%"=="" (
     copy /y "%IMAGE%" build\test\run\larp-image-b99f876b74d4a77f.dll >nul || (popd & exit /b 1)
     set IMAGE_ARG=build\test\run\larp-image-b99f876b74d4a77f.dll
 )
+rem First with no vimenu.ini: the defaults (only F5 opens it; the controller does not drive it).
+set VIMENU_HARNESS_DEFAULTS=1
 build\test\harness.exe "%SHVI%" build\test\run\vimenu.asi %IMAGE_ARG%
 set code=%errorlevel%
+set VIMENU_HARNESS_DEFAULTS=
+rem Then opted in, so the pad can open and walk every page.
+> build\test\run\vimenu.ini (
+    echo [VIMenu]
+    echo PadOpenButtons=0xA00
+    echo ControllerDrivesMenu=1
+)
+build\test\harness.exe "%SHVI%" build\test\run\vimenu.asi %IMAGE_ARG%
+if errorlevel 1 set code=1
 cl /nologo /W4 /EHsc /MT /std:c++17 /DNOMINMAX /Fobuild\test\ asi\test\ini_test.cpp /link /out:build\test\ini_test.exe
 if errorlevel 1 (popd & exit /b 1)
 pushd build\test\run

@@ -11,6 +11,7 @@
 #include <algorithm>
 #include <cstdint>
 #include <cstdio>
+#include <cstdlib>
 #include <cstring>
 #include <map>
 #include <set>
@@ -430,9 +431,27 @@ int main(int argc, char **argv) {
     check(g_calls["GET_ENTITY_COORDS"] > 0, "the player's position is polled (GET_ENTITY_COORDS)");
     check(!g_menu_shown && g_hold == 0, "closed at start: nothing drawn, input not held");
 
-    // Open with RB + d-pad right.
+    if (std::getenv("VIMENU_HARNESS_DEFAULTS")) {
+        // Run with no vimenu.ini: only F5 opens the menu (RB + d-pad right switches characters in the game), and the
+        // controller does not drive it until vimenu.ini says so.
+        press(0x800 | 0x200);
+        ticks(5);
+        check(!g_menu_shown && g_hold == 0, "defaults: RB + right does not open the menu (the game's character switch)");
+        char v[32] = {};
+        char full[MAX_PATH] = {};
+        GetFullPathNameA(argv[2], MAX_PATH, full, nullptr); // a bare relative name would be looked up in the Windows folder
+        const std::string asi_path = full;
+        const std::string ini = asi_path.substr(0, asi_path.find_last_of("\\/") + 1) + "vimenu.ini";
+        GetPrivateProfileStringA("VIMenu", "PadOpenButtons", "", v, sizeof(v), ini.c_str());
+        check(std::strcmp(v, "0") == 0, ("defaults: vimenu.ini PadOpenButtons=0 (got '" + std::string(v) + "')").c_str());
+        GetPrivateProfileStringA("VIMenu", "ControllerDrivesMenu", "", v, sizeof(v), ini.c_str());
+        check(std::strcmp(v, "0") == 0, ("defaults: vimenu.ini ControllerDrivesMenu=0 (got '" + std::string(v) + "')").c_str());
+        std::printf("%s: %d failure(s)\n", g_failures ? "FAILED" : "ALL PASSED", g_failures);
+        return g_failures ? 1 : 0;
+    }
+    // Run.cmd's vimenu.ini turns the controller on and sets RB + d-pad right to open the menu, so the pad can walk it.
     press(0x800 | 0x200);
-    check(g_menu_shown, "RB + right opens the menu");
+    check(g_menu_shown, "RB + right opens the menu (opted in through vimenu.ini)");
     check(g_hold == 1, "while open larp is asked to hold the title's input");
     show("main menu");
     check(g_menu.find("Status:") == std::string::npos, "no 'Status:' row on the main menu (channel up, player known)");

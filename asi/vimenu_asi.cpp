@@ -13,8 +13,9 @@
 //   menu is open larp gives the title no input.
 // - Settings: vimenu.ini beside this file (ReShade.ini's sections and keys); the pages' own files beside it too.
 //
-// vimenu.ini [VIMenu]: OpenKey = F5 (F1-F12, or a virtual-key number), OpenPadButtons = RB+RIGHT (GameInput bits as a
-// number, 0 for none).
+// vimenu.ini [VIMenu]: OpenKey = F5 (F1-F12, or a virtual-key number); ControllerDrivesMenu = 0 (1: once open, the
+// D-pad, A and B drive the menu); PadOpenButtons = 0 (GameInput bits as a number; none by default, since every pad combo
+// the game leaves free clashes with something, RB + D-pad Right with the character switch).
 #define VX_ASI 1
 #include <windows.h>
 #include "imgui.h"
@@ -770,7 +771,7 @@ channel_host g_host;
 
 reshade::api::effect_runtime g_rt;
 int g_open_vk = VK_F5;
-uint32_t g_open_pad = vx::pad_rb | vx::pad_right;
+uint32_t g_open_pad = 0; // no pad combo opens the menu unless vimenu.ini PadOpenButtons sets one
 
 bool game_in_front() {
     DWORD pid = 0;
@@ -909,21 +910,20 @@ void load_settings() {
         reshade::set_config_value(nullptr, "VIMenu", "OpenKey", "F5");
     }
     n = sizeof(s) - 1;
-    if (reshade::get_config_value(nullptr, "VIMenu", "OpenPadButtons", s, &n)) {
+    // The old keys (OpenPadButtons = RB + D-pad Right, Controller = 1) were written as defaults, so they are not read:
+    // RB + D-pad Right switches characters in the game.
+    if (reshade::get_config_value(nullptr, "VIMenu", "PadOpenButtons", s, &n))
         g_open_pad = static_cast<uint32_t>(std::strtoul(s, nullptr, 0));
-    } else {
-        char v[32];
-        sprintf_s(v, "0x%X", g_open_pad);
-        reshade::set_config_value(nullptr, "VIMenu", "OpenPadButtons", static_cast<const char *>(v));
-    }
+    else
+        reshade::set_config_value(nullptr, "VIMenu", "PadOpenButtons", "0");
     n = sizeof(s) - 1;
-    if (reshade::get_config_value(nullptr, "VIMenu", "Controller", s, &n))
+    if (reshade::get_config_value(nullptr, "VIMenu", "ControllerDrivesMenu", s, &n))
         vx::vmenu::g_pad_menu = std::strtol(s, nullptr, 0) != 0;
     else
-        reshade::set_config_value(nullptr, "VIMenu", "Controller", "1");
+        reshade::set_config_value(nullptr, "VIMenu", "ControllerDrivesMenu", vx::vmenu::g_pad_menu ? "1" : "0");
     vx::vmenu::g_save_pad_menu = [] {
-        reshade::set_config_value(nullptr, "VIMenu", "Controller", vx::vmenu::g_pad_menu ? "1" : "0");
-        log("vimenu: controller %s", vx::vmenu::g_pad_menu ? "opens and drives the menu (RB + D-pad Right)" : "off for the menu (keyboard only)");
+        reshade::set_config_value(nullptr, "VIMenu", "ControllerDrivesMenu", vx::vmenu::g_pad_menu ? "1" : "0");
+        log("vimenu: controller %s", vx::vmenu::g_pad_menu ? "drives the open menu (D-pad, A, B)" : "off for the menu (keyboard only)");
     };
 }
 

@@ -1935,7 +1935,7 @@ inline void page_misc(std::vector<vm::item> &v, bool, bool) {
     v.push_back(vm::sub("World Chaos", "Explode, launch, set on fire, freeze traffic, black hole, meteors, riots.", P_CHAOS));
     v.push_back(vm::sub("Particle Effects", "One-shot and looped effects on you or your car.", P_FX));
     v.push_back(vm::sub("Population & Environment", "Traffic and people, trains, gravity, water, reveal the map.", P_ENV));
-    v.push_back(vm::check("Controller Controls The Menu", "On: RB + D-pad Right opens the menu as well as the keyboard, and the "
+    v.push_back(vm::check("Controller Controls The Menu", "On: once F5 opens the menu, the "
                           "D-pad moves, A selects, B goes back (the game gets no controller input while it is open). Off: only the "
                           "keyboard opens and drives it, and the controller keeps playing the game. Saved in vimenu.ini.",
                           &vm::g_pad_menu, [] { if (vm::g_save_pad_menu) vm::g_save_pad_menu(); }));

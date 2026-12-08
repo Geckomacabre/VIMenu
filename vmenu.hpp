@@ -62,9 +62,9 @@ struct state {
 };
 
 inline state g;
-// The controller opens (OpenPadButtons) and drives the menu too: vimenu.ini Controller=1 (default). Off: only the
-// keyboard opens and drives it, and the controller keeps playing the game while it is open.
-inline bool g_pad_menu = true;
+// The controller drives the open menu too (D-pad, A, B): vimenu.ini ControllerDrivesMenu=1. Off (default): the keyboard
+// alone drives it and the controller keeps playing the game while it is open. Only the key (F5) opens it either way.
+inline bool g_pad_menu = false;
 inline void (*g_save_pad_menu)() = nullptr;
 // Set by a page that reads the keyboard while it is built (the typing pages: vi_vehicle.hpp typer::poll): vimenu.asi
 // keeps the open page's rows between ticks, but builds such a page again every tick.
@@ -263,7 +263,7 @@ inline std::vector<item> build(int page) {
         v.push_back(check("No Clip", noclip_help, &g.noclip_wanted, [] { g_noclip.set(g.noclip_wanted); }, p));
         // Cheat codes have their own entry; money (Add/Remove Money) is the Money module's page (vi_money.hpp, 1100).
         v.push_back(sub("Cheat Codes", "The game's own cheat codes (weapons, health, wanted level...), entered for you.", CHEATS));
-        v.push_back(check("Controller Controls The Menu", "On: RB + D-pad Right opens the menu too, and the D-pad, A and B drive it "
+        v.push_back(check("Controller Controls The Menu", "On: once F5 opens the menu, the D-pad moves, A selects and B goes back "
                           "(the game gets no controller input while it is open). Off: only the keyboard drives it and the controller "
                           "keeps playing. Takes effect at once; saved in vimenu.ini.",
                           &g_pad_menu, [] { if (g_save_pad_menu) g_save_pad_menu(); }));
