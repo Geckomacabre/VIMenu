@@ -84,6 +84,12 @@ const char *name_of(uint64_t h) {
     if (h == 0x2D3301DFFC5A2B99ull) return "SUPPRESS_NEONS_ON_VEHICLE";
     // vi_self.hpp's own entry (natives_more's _GET_LOCAL_PLAYER hash).
     if (h == 0xDA47D31E9BE29968ull) return "VI_GET_SECONDARY_PLAYER_PED";
+    // natives_more.hpp entries the more2 checks look at (harness_features.inc).
+    if (h == 0x7EC277E8679C958Full) return "_SET_STORY_CHARACTER_TEMPERAMENT_SUPPRESSED";
+    if (h == 0xDE5E897C76041647ull) return "_CLEAR_CRIME_RECORD_FOR_PED";
+    if (h == 0x86C2F731EA528E4Dull) return "_ABSOLVE_PED_CRIMES";
+    if (h == 0x26C0FED09E467C98ull) return "_DISCARD_CRIMES_OF_PED";
+    if (h == 0x1B95E258670B3C14ull) return "SET_MINIMAP_HIDE_FOW";
     return nullptr;
 }
 uint64_t hash_of(const char *name) {
@@ -107,6 +113,7 @@ std::vector<std::vector<uint64_t>> g_switches; // CHANGE_PLAYER_PED's arguments,
 int g_fit_calls = 0, g_fit_yes = 0, g_slot_calls = 0;
 struct add_seen { std::vector<uint64_t> args; size_t script_calls_before; };
 std::vector<add_seen> g_adds;
+std::vector<std::vector<uint64_t>> g_removes;
 size_t script_calls_now();
 bool features_answer(const std::string &name); // harness_features.inc
 uint64_t *native_call() {
@@ -126,6 +133,8 @@ uint64_t *native_call() {
         return g_ret;
     }
     if (g_hash == 0x702229C7017811F7ull) { g_adds.push_back({g_args, script_calls_now()}); g_ret[0] = 1; return g_ret; }
+    // _REMOVE_LOOK_SLOT(request, slot): recorded for the Undress, Keep Hair & Beard check; answers 1 (emptied).
+    if (g_hash == 0xE046A2B252AF148Full) { g_removes.push_back(g_args); g_ret[0] = 1; return g_ret; }
     // Appearance requests: a new request is 0x60043; the captures say they read the ped.
     if (g_hash == 0xF3C87E2F9F2FF6B1ull) { g_ret[0] = 0x60043; return g_ret; }
     if (g_hash == 0xC4A66B60B1AB2291ull || g_hash == 0x01905CE10F8F2159ull || g_hash == 0xB50C7619AE6B8700ull) { g_ret[0] = 1; return g_ret; }
@@ -1854,6 +1863,8 @@ int main(int argc, char **argv) {
     }
 
     features_checks(main_title);
+    more2_checks(main_title);
+    more2_more_checks(main_title);
 
     // Paging, Search and Favourites on the pad: RB / LB a page of rows down / up (the title bar numbers the pages), X
     // opens Search (on a result: goes to its page), Y pins the selected row to Favourites (vimenu.ini) and unpins it.

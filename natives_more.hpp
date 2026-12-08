@@ -413,6 +413,13 @@ inline constexpr native_ext more[] = {
     {"_SET_WEATHER_TYPE_OVERTIME_2", 0xB01E03C4CC699E96ull, 0x03E88830u, 1, 0, "h weather"},
     {"_TASK_ENTER_VEHICLE_2", 0x3020D780C1CFFDD7ull, 0x04BF7830u, 4, 0, "ent ped, ent veh"},
     {"_TASK_RESET_AFTER_REVIVE", 0x73B08EDD443F0130ull, 0x044BD540u, 6, 0, "ent ped, i, i, i, i"},
+    // Moved over from natives_vise.hpp; cells from the game scripts' own wrappers, the shapes from
+    // their call sites.
+    {"_SET_STORY_CHARACTER_TEMPERAMENT_SUPPRESSED", 0x7EC277E8679C958Full, 0x04508D00u, 2, 0, "h character, b (scripts: (joaat(\"jason\"), 0), (character, 1))"},
+    {"_CLEAR_CRIME_RECORD_FOR_PED", 0xDE5E897C76041647ull, 0x03E82FA0u, 3, 0, "ent ped, b (scripts: (ped, 1))"},
+    {"_ABSOLVE_PED_CRIMES", 0x86C2F731EA528E4Dull, 0x03C040E0u, 5, 0, "ent ped, i, ent (scripts: (ped, 0, ped))"},
+    {"_DISCARD_CRIMES_OF_PED", 0x26C0FED09E467C98ull, 0x03E83C20u, 2, 0, "ent ped"},
+    {"SET_MINIMAP_HIDE_FOW", 0x1B95E258670B3C14ull, 0x044C2820u, 1, 0, "b (scripts: 1 on, 0 off)"},
 };
 // A native by name from either table, as the channel takes it (nat::native). nullptr when unknown. The
 // natives_more entries keep source "derived" so callers can tell them apart; gate them on Experimental.

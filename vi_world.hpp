@@ -1065,12 +1065,29 @@ struct env_state {
     int gravity = 0;
     float waves = 1.0f, water = 0.0f;
     bool trains = true, road_pop = true;
+    bool hide_fow = false, hide_fow_was = false; // Show Whole Map
+    DWORD hide_fow_at = 0;
 };
 inline env_state E;
 constexpr int reveal_n = 49;          // 49 x 49 points
 constexpr float reveal_step = 250.0f; // 12 km square around where you started it
 
 inline void env_tick() {
+    // Show Whole Map: SET_MINIMAP_HIDE_FOW(1) as the game's scripts call it (0 to end it), again every 5 s while on in case
+    // the game turns it off; only with Experimental (the native's cells come from the scripts, it has not run here yet).
+    const DWORD now = GetTickCount();
+    const bool fow = E.hide_fow && g_m.experimental;
+    if (fow && (!E.hide_fow_was || now - E.hide_fow_at >= 5000)) {
+        if (call("SET_MINIMAP_HIDE_FOW", args().i(1))) {
+            if (!E.hide_fow_was && g_log) g_log("vimenu: world: Show Whole Map on (SET_MINIMAP_HIDE_FOW 1)");
+            E.hide_fow_at = now;
+            E.hide_fow_was = true;
+        }
+    } else if (!fow && E.hide_fow_was) {
+        call("SET_MINIMAP_HIDE_FOW", args().i(0));
+        if (g_log) g_log("vimenu: world: Show Whole Map off (SET_MINIMAP_HIDE_FOW 0)");
+        E.hide_fow_was = false;
+    }
     if (!E.reveal) return;
     for (int k = 0; k < 12 && E.reveal_i < reveal_n * reveal_n; ++k) {
         const int ix = E.reveal_i % reveal_n, iy = E.reveal_i / reveal_n;
@@ -2031,6 +2048,10 @@ inline void page_env(std::vector<vm::item> &v, bool p, bool x) {
     v.push_back(vm::button("Delete All Trains", "", [] { call("DELETE_ALL_TRAINS", args()); }, p));
     v.push_back(vm::button(E.reveal ? "Revealing The Map..." : "Reveal Map", "Lifts the fog off the map in a 12 km square around you "
                            "(stays in your save).", [] { E.reveal = true; E.reveal_i = 0; E.reveal_at = g_me.pos; }, p && !E.reveal));
+    v.push_back(vm::check("Show Whole Map", xnote("Hides the fog on the whole map and minimap, with the game's own switch for it (the "
+                          "one its scripts use). Nothing is written to your save: off brings the fog back as it was. Not yet tried "
+                          "in the game."),
+                          &E.hide_fow, {}, p && g_m.experimental));
     v.push_back(vm::list("Gravity", xnote(""), &E.gravity, {"Normal", "Low", "Very Low", "Zero"},
                          [] { call("SET_GRAVITY_LEVEL", args().i(static_cast<uint64_t>(E.gravity))); }));
     v.push_back(vm::fslider("Calm Wave Height", xnote("1 = the game's waves."), &E.waves, 0.0f, 3.0f, 0.1f,

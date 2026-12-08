@@ -254,14 +254,16 @@ inline void give_random(bool quiet = false) {
 // ---------------------------------------------------------------- utility guns (what you shoot)
 
 inline const std::vector<std::string> gun_modes = {"Off", "Teleport", "Delete", "Freeze", "Unfreeze", "Revive / Heal", "Hijack",
-                                                   "Paint", "Launch Vehicle", "Explode Vehicle", "Body Switch"};
-enum gun_mode : int { G_OFF, G_TELEPORT, G_DELETE, G_FREEZE, G_UNFREEZE, G_REVIVE, G_HIJACK, G_PAINT, G_LAUNCH, G_EXPLODE, G_SWITCH };
+                                                   "Paint", "Launch Vehicle", "Explode Vehicle", "Body Switch", "Explosive Impact"};
+enum gun_mode : int { G_OFF, G_TELEPORT, G_DELETE, G_FREEZE, G_UNFREEZE, G_REVIVE, G_HIJACK, G_PAINT, G_LAUNCH, G_EXPLODE, G_SWITCH, G_BLAST };
 
 struct guns_state {
     int mode = G_OFF;
     bool one_hit = false, tranq = false, trigger = false, rand_shot = false;
     float launch_speed = 30.0f;
     int trigger_damage = 60;
+    int boom_type = 2;       // Explosive Impact and the strikes: the explosion type (Explosive Bullets' default)
+    float boom_scale = 1.0f;
     poller p_shoot, p_weapon;
     bool was_shooting = false;
     DWORD last_act = 0, trigger_at = 0;
@@ -368,9 +370,37 @@ inline void unfreeze_all() {
     G.frozen.clear();
 }
 
+// ADD_EXPLOSION(position, type, scale, 1, 0, shake): the scripts' shape (e.g. (at, 39, 2.0, 1, 0, 1.0)).
+inline void blast(vec at, int type, float scale) {
+    fire("ADD_EXPLOSION", wd::args().p(at).i(static_cast<uint64_t>(type)).f(scale).i(1).i(0).f(0.5f));
+}
+// Strike where the camera's line hits: one explosion, or an orbital strike (the middle and six around it, 6 m out).
+inline void strike(bool orbital) {
+    look_hit([orbital](bool hit, vec at) {
+        if (!hit) { note("strike: the camera's line hits nothing within 400 m"); return; }
+        blast(at, G.boom_type, orbital ? G.boom_scale * 2.0f : G.boom_scale);
+        if (orbital)
+            for (int k = 0; k < 6; ++k) {
+                const float a = static_cast<float>(k) * 3.14159265f / 3.0f;
+                blast({at.x + 6.0f * std::cos(a), at.y + 6.0f * std::sin(a), at.z}, G.boom_type, G.boom_scale * 1.5f);
+            }
+        note(std::string(orbital ? "orbital strike" : "strike") + " at " + fmt_vec(at));
+    });
+}
+
 // One shot: the target, then what each switched-on gun does with it.
 inline void on_shot(bool first) {
     if (G.rand_shot && first && GetTickCount() - g_rand_give_at > 800) give_random(true);
+    if (G.mode == G_BLAST) {
+        // Explosive Impact: where the shot lands (the camera's line), any surface, not only what you aim at.
+        look_hit([](bool hit, vec at) {
+            if (!hit) return;
+            blast(at, G.boom_type, G.boom_scale);
+            ++G.acts;
+            flog("explosive impact at " + fmt_vec(at));
+        });
+        if (!G.one_hit && !G.tranq) return;
+    }
     if (!G.mode && !G.one_hit && !G.tranq) return;
     const int mode = G.mode;
     aim([mode](E t) {
@@ -932,7 +962,8 @@ inline void page_weapon_fun(std::vector<item> &v, bool p, bool x) {
     const bool ok = p && x;
     item gm = list("Utility Gun", xdesc("What a shot does to what you aim at. Teleport with nothing aimed at: to where the "
                                         "camera's line hits. Paint, Launch and Explode act on vehicles (or the vehicle of the "
-                                        "person hit); Body Switch puts you into the person hit."),
+                                        "person hit); Body Switch puts you into the person hit. Explosive Impact: an explosion "
+                                        "where the shot lands (the camera's line), on any surface."),
                    &G.mode, gun_modes);
     gm.enabled = ok;
     v.push_back(gm);
@@ -949,6 +980,12 @@ inline void page_weapon_fun(std::vector<item> &v, bool p, bool x) {
     v.push_back(button("Launch Vehicle I Aim At", xdesc("Throws the vehicle you aim at (or the one of the person you aim at)."),
                        [] { aimed_vehicle([](E t) { launch(t, G.launch_speed); }, "launch"); }, ok));
     v.push_back(button("Explode Vehicle I Aim At", xdesc("Blows up the vehicle you aim at."), [] { aimed_vehicle([](E t) { explode(t); }, "explode"); }, ok));
+    v.push_back(islider("Explosion Type", "The explosion type of Explosive Impact and the strikes (the game's number; which number is "
+                        "which look has not been checked).", &G.boom_type, 0, 80, 1));
+    v.push_back(fslider("Explosion Size", "The size of Explosive Impact and the strikes.", &G.boom_scale, 0.25f, 5.0f, 0.25f));
+    v.push_back(button("Strike Where I Look", xdesc("One explosion where the camera's line hits (400 m at most)."), [] { strike(false); }, ok));
+    v.push_back(button("Orbital Strike Where I Look", xdesc("A big explosion where the camera's line hits and six around it, 6 m out."),
+                       [] { strike(true); }, ok));
 }
 
 inline void page_kits(std::vector<item> &v, bool p, bool x) {
@@ -1007,6 +1044,10 @@ inline void page_nearest(std::vector<item> &v, bool p, bool x) {
         {"Flee", "Runs from you.", order_flee},
         {"Attack Me", "Fights you.", attack_me},
         {"Knock Out", "Knocked out on the spot.", [](E t) { fire("TASK_KNOCKED_OUT", wd::args().e(t).i(0).i(0)); }},
+        // _CUFF_PED(ped); SET_ENABLE_HANDCUFFS(ped, 1, 0): the scripts' shapes (police.hpp cuffs the same way).
+        {"Cuff", "Puts handcuffs on them.", [](E t) { fire("_CUFF_PED", wd::args().e(t)); fire("SET_ENABLE_HANDCUFFS", wd::args().e(t).i(1).i(0)); }},
+        // UNCUFF_PED(ped); SET_ENABLE_HANDCUFFS(ped, 0, 0): the scripts' shapes.
+        {"Uncuff", "Takes the handcuffs off.", [](E t) { fire("UNCUFF_PED", wd::args().e(t)); fire("SET_ENABLE_HANDCUFFS", wd::args().e(t).i(0).i(0)); }},
         {"Kill", "Health to 0.", kill},
         {"Revive Or Heal", "Brings a dead person back, or heals a living one.", revive},
         {"Arm", "Gives the weapon picked in People Around You.", arm},

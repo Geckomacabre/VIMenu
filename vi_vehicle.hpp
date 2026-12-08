@@ -603,15 +603,32 @@ struct tp_job {
     DWORD next = 0;
     bool busy = false;
     uint32_t gen = 0;
-    void go(vec t, bool known_z, float probe_from = 1000.0f, bool keep = false) {
+    // load: wait for the destination to load before letting go (the waypoint teleport, with Experimental): collision is
+    // asked for at the target with every ground probe, and once the entity stands on the ground it stays frozen until the
+    // game says collision around it has loaded (or 3 s pass). The ground is asked for up to 12 s, not 6.
+    bool load = false;
+    int settle = 0;
+    void go(vec t, bool known_z, float probe_from = 1000.0f, bool keep = false, bool wait_load = false) {
         if (!have()) return;
-        if (step == 1 && !keep_z) fire("FREEZE_ENTITY_POSITION", {who.a, who.b, 0});  // a teleport still landing
+        if (step >= 1 && !keep_z) fire("FREEZE_ENTITY_POSITION", {who.a, who.b, 0});  // a teleport still landing
         step = 0;
         ++gen;
         busy = false;
         who = in_car() ? car() : me();
         from = tn::g_me.pos;
         target = t;
+        load = wait_load;
+        settle = 0;
+        if (known_z && load) {
+            // REQUEST_COLLISION_AT_COORD(position): the scripts' shape. Placed and held until it has loaded.
+            fire("REQUEST_COLLISION_AT_COORD", with_vec({}, t));
+            fire("FREEZE_ENTITY_POSITION", {who.a, who.b, 1});
+            set_coords(who, t);
+            keep_z = false;
+            step = 2;
+            next = GetTickCount() + 300;
+            return;
+        }
         if (known_z) {
             set_coords(who, t);
             step = 0;
@@ -628,7 +645,9 @@ struct tp_job {
         next = GetTickCount() + (keep ? 0 : 400);
     }
     void tick() {
+        if (step == 2) { settle_tick(); return; }
         if (step != 1 || busy || GetTickCount() < next) return;
+        if (load) fire("REQUEST_COLLISION_AT_COORD", with_vec({}, {target.x, target.y, target.z > 1.0f ? target.z : 0.0f}));
         g_ground_z = 0.0f;
         std::vector<uint64_t> a = with_vec({}, {target.x, target.y, probe});
         a.push_back(reinterpret_cast<uint64_t>(&g_ground_z));
@@ -640,11 +659,12 @@ struct tp_job {
             busy = false;
             if (ok && (r[0] & 1) && g_ground_z != 0.0f) {
                 set_coords(who, {target.x, target.y, g_ground_z + 1.0f});
+                if (load && !keep_z) { step = 2; next = GetTickCount() + 300; return; }  // held until it has loaded
                 if (!keep_z) fire("FREEZE_ENTITY_POSITION", {who.a, who.b, 0});
                 step = 0;
                 return;
             }
-            if (keep_z || ++tries > 15) {
+            if (keep_z || ++tries > (load ? 30 : 15)) {
                 if (keep_z) set_coords(who, target);
                 else {
                     set_coords(who, from);
@@ -655,6 +675,27 @@ struct tp_job {
                 return;
             }
             next = GetTickCount() + 400;
+        });
+    }
+    // Step 2: standing on the target, frozen; HAS_COLLISION_LOADED_AROUND_ENTITY(entity) (the scripts' shape) every
+    // 300 ms, then let go. Not loaded after 3 s: let go anyway (the ground was found, so the spot is there).
+    void settle_tick() {
+        if (busy || GetTickCount() < next) return;
+        busy = true;
+        const uint32_t my = gen;
+        ask("HAS_COLLISION_LOADED_AROUND_ENTITY", {who.a, who.b}, [this, my](bool ok, const uint64_t *r) {
+            if (my != gen) return;
+            busy = false;
+            const bool loaded = ok && (r[0] & 1);
+            if (!loaded && ++settle < 10) { fire("REQUEST_COLLISION_AT_COORD", with_vec({}, target)); next = GetTickCount() + 300; return; }
+            fire("FREEZE_ENTITY_POSITION", {who.a, who.b, 0});
+            step = 0;
+            if (g_log) {
+                char b[160];
+                sprintf_s(b, "vimenu: teleport: landed at (%.1f, %.1f), collision %s after %d checks", target.x, target.y,
+                          loaded ? "loaded" : "not confirmed", settle + 1);
+                g_log(b);
+            }
         });
     }
 };
@@ -672,7 +713,8 @@ inline void teleport_to_waypoint(bool clear_after = false) {
             if (!ok2) { note("Waypoint is invalid."); return; }
             const vec w = tn::unpack(r2);
             if (w.x == 0.0f && w.y == 0.0f) { note("Waypoint is invalid."); return; }
-            g_tp.go(w, w.z > 1.0f);
+            // With Experimental: wait for the place to load before letting go (tp_job's load).
+            g_tp.go(w, w.z > 1.0f, 1000.0f, false, exp_on());
             if (clear_after) fire("SET_WAYPOINT_OFF", {});
         }, true);
     }, true);
@@ -2023,8 +2065,12 @@ inline DWORD g_auto_wp_next = 0;
 
 inline void page_tp(std::vector<item> &v, bool p, bool x) {
     status_item(v);
-    v.push_back(vm::button("Teleport To Waypoint", std::string("Teleports you to your set waypoint on the map.") + vm::exp_note,
+    v.push_back(vm::button("Teleport To Waypoint", std::string("Teleports you to your set waypoint on the map. You wait frozen above it while "
+                           "the place loads: the game is asked to load collision there, then you are put on the ground and let go "
+                           "once the ground around you has loaded (up to 12 s to find the ground, else back where you were).") + vm::exp_note,
                            [] { teleport_to_waypoint(); }, p && x && !g_wp_busy && g_tp.step == 0));
+    v.push_back(vm::button("Clear Waypoint", std::string("Removes the waypoint from the map (SET_WAYPOINT_OFF).") + vm::exp_note,
+                           [] { fire("SET_WAYPOINT_OFF", {}); note("Waypoint cleared."); }, p && x));
     v.push_back(vm::button("Teleport To Coords", "Teleports you to the coords you type in.", [] {
         g_coords.buf.clear();
         open_page(P_TP_COORDS);

@@ -20,6 +20,7 @@
 #include <cmath>
 #include <cstdio>
 #include <cstring>
+#include <iterator>
 #include <string>
 #include <vector>
 #include "vmenu.hpp"
@@ -239,6 +240,7 @@ inline constexpr nat::native look_add_item = {"_0x702229C7017811F7 (add/replace 
 struct look_job {
     uint64_t add_key = 0;     // with mode 2: this item put on before the look is applied back (logged "vimenu: clothing:")
     uint32_t remove_slot = 0; // with mode 2: this slot emptied before the look is applied back
+    std::vector<uint32_t> remove_slots; // with mode 2: these slots emptied, one call each, before the look is applied back
     int mode = 0;            // 0 body (strip), 1 outfit, 2 full look; -1: use `req` as given (dress again)
     uint64_t src[2] = {0, 0}, dst[2] = {0, 0};
     bool keep = false;       // only capture into `req` and keep it (the look to dress again in)
@@ -256,6 +258,8 @@ struct look_runner {
     uint32_t saved_req = 0;  // the look before the last strip (kept for "Dress Again")
     bool have_saved = false;
     std::string trace;       // a wear's calls and answers, logged in one line when it ends
+    size_t rs_i = 0;         // remove_slots: the next one, and how many the game said it emptied
+    int rs_taken = 0;
 
     void add(const look_job &job) { todo.push_back(job); }
     bool busy() const { return step != 0 || !todo.empty(); }
@@ -330,6 +334,12 @@ struct look_runner {
                 g_ch.fire(&look_remove_slot, {req, j.remove_slot});
                 g_ch.fire(&look_settle, {req, 0, j.dst[0], j.dst[1], 0});
             }
+            if (!j.remove_slots.empty()) { // the slots emptied one by one (step 8), then finalize
+                rs_i = 0;
+                rs_taken = 0;
+                step = 8;
+                return;
+            }
             if (j.add_key) {             // the piece put on: its answer is read (step 7) before the finalize
                 trace += ", full look captured";
                 if (!c.post(&look_add_item, {req, j.add_key})) { finish(j.what + ": the add call could not be posted", true); return; }
@@ -351,6 +361,25 @@ struct look_runner {
             c.post(&app_finalize, {req, 0, call_site});
             step = 3;
             since = now;
+        } else if (step == 8) {
+            if (!c.busy()) {
+                if (rs_i < j.remove_slots.size()) { c.post(&look_remove_slot, {req, j.remove_slots[rs_i]}); return; } // full: next frame
+                g_ch.fire(&look_settle, {req, 0, j.dst[0], j.dst[1], 0});
+                if (g_diag_log) {
+                    char t[160];
+                    sprintf_s(t, "vimenu: undress: %s: %d of %zu clothing slots emptied (request %X)", j.what.c_str(), rs_taken,
+                              j.remove_slots.size(), req);
+                    g_diag_log(t);
+                }
+                c.post(&app_finalize, {req, 0, call_site});
+                step = 3;
+                since = now;
+                return;
+            }
+            const int s = c.poll(r);
+            if (s == 0) return;
+            if (s > 0 && (r[0] & 0xFF)) ++rs_taken;
+            ++rs_i;
         } else if (step == 3) {
             const int s = c.poll(r);
             if (s == 0) return;
@@ -402,6 +431,35 @@ inline void strip_ped(const uint64_t ped[2], const char *what, bool save_first) 
     g_look.add(j);
 }
 inline void strip_me() { strip_ped(g_me.ped, "strip me", true); }
+// Undress, keeping hair and beard: the full look captured, then each clothing slot emptied with _REMOVE_LOOK_SLOT (as Take
+// Off does one slot), so what is not clothing stays: hair and its colour, beard, stubble and its colour, tattoos, piercings,
+// skin and body detail. The slots are joaat of the garment nouns (vi_clothes.hpp's names).
+inline constexpr uint32_t clothing_slots[] = {
+    0x9925C067u, 0x119F1244u, 0xC2670CD3u, 0xB8F8D0AEu, 0x7505EF42u, 0xFAF8F32Fu, 0xBCC9A791u, 0x05CB9F45u, 0xD49A5421u, // hats .. sunglasses
+    0x7A4CDFC3u, 0x1B3E549Cu, 0xB7174333u, 0x3F50F104u, 0xB82D0DBAu, 0xE06D30CEu, 0x70D4BE6Au, 0x690FFEE0u, 0x485EE834u, // goggles .. vests
+    0xAC641C9Au, 0x1D4C528Au, 0x917311A8u, 0xA0E3AB7Fu, 0xD7C6BADDu, 0x777EC6EFu, 0x7B420F92u, 0x284F1925u, 0xE42FA6F7u, // gilets .. bracelets
+    0x7FE84E9Eu, 0xEABE0032u, 0x7939AA29u,                                                                                // watches, gloves, rings
+};
+inline constexpr uint32_t underwear_slots[] = {0xA997270Cu, 0x768BC00Au}; // bras, underwear
+inline bool g_undress_keep_underwear = false;
+inline void strip_keep_hair(const uint64_t ped[2], const char *what) {
+    if (!has(ped)) { note("no ped"); return; }
+    look_job s;
+    s.mode = 2;
+    s.src[0] = s.dst[0] = ped[0];
+    s.src[1] = s.dst[1] = ped[1];
+    s.keep = true;
+    s.what = "saving the look";
+    g_look.add(s);
+    look_job j;
+    j.mode = 2;
+    j.src[0] = j.dst[0] = ped[0];
+    j.src[1] = j.dst[1] = ped[1];
+    j.remove_slots.assign(std::begin(clothing_slots), std::end(clothing_slots));
+    if (!g_undress_keep_underwear) j.remove_slots.insert(j.remove_slots.end(), std::begin(underwear_slots), std::end(underwear_slots));
+    j.what = what;
+    g_look.add(j);
+}
 inline void dress_again() {
     look_job j;
     j.mode = -1;
@@ -1421,6 +1479,11 @@ inline const char *look_note = " Goes through larp's look wrappers (new 2026-12-
 inline void undress_rows(std::vector<item> &v, bool p, bool x) {
     v.push_back(button("Undress Me", std::string("Takes your clothes off, whoever you are now: your look without clothing, as the shower does. Your look is kept for Dress Me Again.") + look_note,
                        [] { strip_me(); }, p && x && !g_look.busy()));
+    v.push_back(button("Undress, Keep Hair & Beard", std::string("Takes off your clothes, shoes and accessories one slot at a time "
+                       "and keeps everything else: hair and its colour, beard and stubble, tattoos, piercings and body detail. Your "
+                       "look is kept for Dress Me Again. Not yet tried in the game.") + exp_note,
+                       [] { strip_keep_hair(g_me.ped, "undress keep hair"); }, p && x && !g_look.busy()));
+    v.push_back(check("Keep Underwear", "Undress, Keep Hair & Beard leaves your underwear on.", &g_undress_keep_underwear));
     v.push_back(button("Undress Nearest Person", std::string("Takes the clothes off the nearest person (30 m).") + look_note, [] { g_nearest_ped.start(3); },
                        p && x && !g_look.busy()));
     v.push_back(button("Undress Last Spawned Person", std::string("Takes the clothes off the person you spawned last.") + look_note, [] { undress_last_spawned(); },
@@ -1689,6 +1752,7 @@ inline void run_boost_tick(bool p) {
     ++r.pushes;
 }
 
+inline void temper_lock_tick(); // criminal profile (below)
 inline void tick() {
     if (!g_ch.get()) return;
     store_load();
@@ -1751,6 +1815,7 @@ inline void tick() {
     if (rate_was_on && rate <= 0.0f && p) g_ch.fire(find("SET_PED_MOVE_RATE_OVERRIDE"), {me[0], me[1], f32(1.0f)});
     rate_was_on = rate > 0.0f;
     speed_check(rate, p);
+    temper_lock_tick();
 }
 inline bool reg_tick = vx::vmenu::register_tick([] { tick(); });
 
@@ -1862,9 +1927,54 @@ inline void temper_report(const char *what) {
                   temper::describe(r).c_str(), r.value, r.tier, r.state);
     note(buf);
 }
+inline bool g_lock_have[2] = {false, false};
+inline float g_lock_value[2] = {0.0f, 0.0f};
 inline void temper_set(float v, const char *what) {
     if (!temper::write_value(temper_who(), v)) { note("criminal profile: not available (load into the world first)"); return; }
     temper_report(what);
+    for (int i = 0; i < 2; ++i) g_lock_have[i] = false; // a value set by hand: Lock holds it from the next check
+}
+// Lock Profile: both characters' profiles held against drift. Each second _SET_STORY_CHARACTER_TEMPERAMENT_SUPPRESSED
+// (character, 1), the call the game's scripts make (they pass the character hash and 0 or 1); and where the value can
+// be read, it is put back to what it was when the lock went on. Off: (character, 0) for both.
+inline bool g_temper_lock = false;
+inline DWORD g_temper_lock_at = 0;
+inline void temper_suppress(int on) {
+    for (uint32_t who : {temper::jason, temper::lucia})
+        g_ch.fire(derived("_SET_STORY_CHARACTER_TEMPERAMENT_SUPPRESSED"), {who, static_cast<uint64_t>(on)});
+}
+inline void temper_lock_toggle() {
+    for (int i = 0; i < 2; ++i) g_lock_have[i] = false;
+    if (!g_temper_lock) { temper_suppress(0); note("criminal profile: lock off"); return; }
+    g_temper_lock_at = 0; // the first check right away
+    note("criminal profile: lock on");
+}
+inline void temper_lock_tick() {
+    if (!g_temper_lock || !g_m.experimental || !g_me.have) return;
+    const DWORD now = GetTickCount();
+    if (now - g_temper_lock_at < 1000) return;
+    g_temper_lock_at = now;
+    temper_suppress(1);
+    const uint32_t chars[2] = {temper::jason, temper::lucia};
+    for (int i = 0; i < 2; ++i) {
+        const auto r = temper::read(chars[i]);
+        if (!r.ok || r.state == temper::state_locked) continue;
+        if (!g_lock_have[i]) { g_lock_have[i] = true; g_lock_value[i] = r.value; continue; }
+        if (std::fabs(r.value - g_lock_value[i]) > 0.01f && temper::write_value(chars[i], g_lock_value[i])) {
+            char b[160];
+            std::snprintf(b, sizeof(b), "criminal profile lock: %s drifted to %.2f, put back to %.2f", i ? "Lucia" : "Jason", r.value, g_lock_value[i]);
+            if (g_diag_log) g_diag_log((std::string("vimenu: ") + b).c_str());
+        }
+    }
+}
+// Clear Bounty & Heat: the crime natives the scripts call on a ped, in their shapes: _CLEAR_CRIME_RECORD_FOR_PED(ped, 1),
+// _ABSOLVE_PED_CRIMES(ped, 0, ped), _DISCARD_CRIMES_OF_PED(ped).
+inline void clear_bounty_heat() {
+    const uint64_t *me = g_me.ped;
+    g_ch.fire(derived("_CLEAR_CRIME_RECORD_FOR_PED"), {me[0], me[1], 1});
+    g_ch.fire(derived("_ABSOLVE_PED_CRIMES"), {me[0], me[1], 0, me[0], me[1]});
+    g_ch.fire(derived("_DISCARD_CRIMES_OF_PED"), {me[0], me[1]});
+    note("criminal profile: crime record cleared, crimes absolved and discarded");
 }
 inline void page_temper(std::vector<item> &v, bool, bool x) {
     using namespace temper;
@@ -1906,6 +2016,15 @@ inline void page_temper(std::vector<item> &v, bool, bool x) {
         const auto c = read(temper_who());
         if (c.ok) temper_set(c.value - static_cast<float>(g_temper_step), "lowered");
     }, r.ok));
+    v.push_back(check("Lock Profile", std::string("Holds Jason's and Lucia's profiles where they are: each second the game's own "
+                      "switch that keeps a character's profile from changing (the one its missions use) is set on both, and a "
+                      "value that moved anyway is put back. What that switch covers has not been checked in the game yet. Off "
+                      "lets the profiles move again.") + exp_note,
+                      &g_temper_lock, [] { temper_lock_toggle(); }, x && g_me.have));
+    v.push_back(button("Clear Bounty & Heat", std::string("Clears your crime record, absolves your crimes and drops the ones "
+                       "not yet reported, with the game's own law calls. Whether a bounty already posted goes too has not "
+                       "been checked in the game yet; this does not change the criminal profile.") + exp_note,
+                       [] { clear_bounty_heat(); }, x && g_me.have));
     if (r.ok && r.state == state_locked) {
         v.push_back(button("Undo Irredeemable", std::string("Unlocks the profile (the state the other character has, else 0).") + exp_note, [] {
             const auto other = read(g_temper_who ? jason : lucia);
