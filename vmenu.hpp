@@ -66,6 +66,9 @@ inline state g;
 // keyboard opens and drives it, and the controller keeps playing the game while it is open.
 inline bool g_pad_menu = true;
 inline void (*g_save_pad_menu)() = nullptr;
+// Set by a page that reads the keyboard while it is built (the typing pages: vi_vehicle.hpp typer::poll): vimenu.asi
+// keeps the open page's rows between ticks, but builds such a page again every tick.
+inline bool g_build_live = false;
 
 // ---------------------------------------------------------------- VI Menu modules (vi_*.hpp)
 // Each module registers its pages here from a static initialiser, with ids in its own range:
@@ -176,7 +179,7 @@ inline void police_page(std::vector<item> &v, bool p, bool x) {
     }
     if (W.ph != ph::off && W.ph != ph::patrol)
         v.push_back(button("End Incident", "Lets the subject go back to the game.", [] { end_incident(false); }));
-    v.push_back(button("Set Drop-off Point Here", "Prisoners are booked in within 40 m of it (saved in ReShade.ini).", [] {
+    v.push_back(button("Set Drop-Off Point Here", "Prisoners are booked in within 40 m of it (saved in ReShade.ini).", [] {
         S.dropoff = g_me.pos; S.dropoff_set = true; W.note = "drop-off point set"; police::g_dropoff_dirty = true;
     }, p));
     v.push_back(button("Show Subject Card", "", [] { police::g_show_card = !police::g_show_card; }));
@@ -185,8 +188,8 @@ inline void police_page(std::vector<item> &v, bool p, bool x) {
         std::vector<std::string> ranks(std::begin(data::ranks), std::end(data::ranks));
         v.push_back(list("Rank", "Shown on the HUD and the MDT.", &S.rank, ranks));
     }
-    v.push_back(islider("Flee Chance (calls) %", "", &S.flee_pct_call, 0, 100, 5));
-    v.push_back(islider("Flee Chance (random stops) %", "", &S.flee_pct_random, 0, 100, 5));
+    v.push_back(islider("Flee Chance (Calls) %", "", &S.flee_pct_call, 0, 100, 5));
+    v.push_back(islider("Flee Chance (Random Stops) %", "", &S.flee_pct_random, 0, 100, 5));
     v.push_back(sub("Probes", "One-call tests of the natives this mod still needs to confirm (Experimental).", POLICE_PROBES));
     (void)x;
 }
@@ -252,33 +255,33 @@ inline std::vector<item> build(int page) {
             v.push_back(button("Status: the game is not taking menu requests yet (still loading)", "", {}, false));
         else if (!p)
             v.push_back(button("Status: waiting for the player", "", {}, false));
-        {
-            // The modules' main entries, in vMenu's order (vMenu: Player, Vehicles, World, Teleport, Prop Spawner, ...).
-            const size_t first = v.size();
-            for (auto &m : ext_main()) m(v, p, x);
-            static const char *const order[] = {"Player Related Options", "Emotes", "Vehicle Related Options", "World Related Options",
-                                                "Teleport Options", "Prop Spawner", "Filmmaker", "Display Settings",
-                                                "Misc Settings", "Developer Features", "About"};
-            auto rank = [](const item &i) {
-                for (size_t r = 0; r < std::size(order); ++r)
-                    if (i.label == order[r]) return r;
-                return std::size(order);
-            };
-            std::stable_sort(v.begin() + static_cast<std::ptrdiff_t>(first), v.end(),
-                             [&](const item &a, const item &b) { return rank(a) < rank(b); });
-        }
+        // Every main entry, the modules' and these, in one order: the most used first, the settings after, Classic
+        // Pages last (Money & Cheats sorted after About before: it was not in the order).
+        const size_t first = v.size();
+        for (auto &m : ext_main()) m(v, p, x);
         g.noclip_wanted = g_noclip.on;
         v.push_back(check("No Clip", noclip_help, &g.noclip_wanted, [] { g_noclip.set(g.noclip_wanted); }, p));
-        // With the Money module (vi_money.hpp, page 1100) its "Money & Cheats" entry holds Add Money and links here.
-        if (!ext_pages().count(1100))
-            v.push_back(sub("Money & Cheats", "Add Money ($250,000) and the game's other cheat codes, entered for you.", CHEATS));
+        // Cheat codes have their own entry; money (Add/Remove Money) is the Money module's page (vi_money.hpp, 1100).
+        v.push_back(sub("Cheat Codes", "The game's own cheat codes (weapons, health, wanted level...), entered for you.", CHEATS));
         v.push_back(check("Controller Controls The Menu", "On: RB + D-pad Right opens the menu too, and the D-pad, A and B drive it "
                           "(the game gets no controller input while it is open). Off: only the keyboard drives it and the controller "
                           "keeps playing. Takes effect at once; saved in vimenu.ini.",
                           &g_pad_menu, [] { if (g_save_pad_menu) g_save_pad_menu(); }));
-        v.push_back(sub("Classic Pages", "The earlier VX menu pages: cheats & money, outfits, camera, old spawners.", CLASSIC));
         if (police::S.enabled)
             v.push_back(sub("VX Patrol (Police)", "Go on duty: calls, traffic stops, arrests.", POLICE));
+        v.push_back(sub("Classic Pages", "The first VX menu's pages. Most of what they do is in the pages above; some is only here "
+                        "(outfit scanner, camera view modes, cutscene models, Clear Area).", CLASSIC));
+        static const char *const order[] = {"Player Related Options", "Vehicle Related Options", "Teleport Options", "Money", "Cheat Codes",
+                                            "No Clip", "Emotes", "World Related Options", "Prop Spawner", "Filmmaker",
+                                            "VX Patrol (Police)", "Display Settings", "Misc Settings", "Controller Controls The Menu",
+                                            "Developer Features", "About", "Classic Pages"};
+        auto rank = [](const item &i) {
+            for (size_t r = 0; r < std::size(order); ++r)
+                if (i.label == order[r]) return r;
+            return std::size(order);
+        };
+        std::stable_sort(v.begin() + static_cast<std::ptrdiff_t>(first), v.end(),
+                         [&](const item &a, const item &b) { return rank(a) < rank(b); });
         break;
     }
     case CLASSIC:
@@ -319,7 +322,7 @@ inline std::vector<item> build(int page) {
         break;
     case VEHICLE:
         if (!in_car)
-            v.push_back(button("(get into a vehicle)", "These options act on the vehicle you are in.", {}, false));
+            v.push_back(button("(Get Into A Vehicle)", "These options act on the vehicle you are in.", {}, false));
         v.push_back(check("Vehicle God Mode", "No damage, no visible damage, tyres do not burst.", &g_m.car_god));
         v.push_back(button("Repair Vehicle", "Fixes all damage.", [car] { g_ch.fire(find("SET_VEHICLE_FIXED"), car); }, in_car));
         v.push_back(check("Auto Repair", "Repairs the vehicle every 2 seconds.", &g_m.auto_repair));
@@ -440,7 +443,7 @@ inline std::vector<item> build(int page) {
         v.push_back(button("Teleport To Waypoint", std::string("Place a waypoint on the map first.") + exp_note, [] { g_m.wp_step = 1; },
                            p && x && g_m.wp_step == 0));
         g.noclip_wanted = g_noclip.on;
-        v.push_back(check("Noclip", noclip_help, &g.noclip_wanted, [] { g_noclip.set(g.noclip_wanted); }, p));
+        v.push_back(check("No Clip", noclip_help, &g.noclip_wanted, [] { g_noclip.set(g.noclip_wanted); }, p));
         v.push_back(button("Into Nearest Vehicle", std::string("Puts you in the driver seat of the nearest vehicle.") + exp_note,
                            [] { g_nearest.start(); }, p && x));
         if (!g_nearest.note.empty())
@@ -497,7 +500,7 @@ inline std::vector<item> build(int page) {
         char r[32];
         // The scanner: which outfits (numbered and named guesses: shower, towel, nude...) the game accepts for Jason and
         // Lucia; each found one is a button that puts it on (persistent character + the ped you play now).
-        v.push_back(check("Wet Look (as after the shower)", std::string("The wetness the shower scene leaves; off dries you.") + exp_note,
+        v.push_back(check("Wet Look (After The Shower)", std::string("The wetness the shower scene leaves; off dries you.") + exp_note,
                           &g_wet, [] { wet_look(g_wet); }, p && x));
         for (int who = 0; who < 2; ++who) {
             const uint32_t def = who ? perschar_lucia : perschar_jason;
@@ -596,14 +599,14 @@ inline std::vector<item> build(int page) {
     case CHEATS: {
         // Cheat codes: larp (version 3) or a host with VICTORY_TRAINER_PAD=1 presses them; elsewhere they need Experimental.
         const bool press_ok = g_can_press_pad || x;
-        v.push_back(button("How it works", "Take your phone out first (or turn on the option below), then pick a cheat: the menu closes and the "
+        v.push_back(button("How It Works", "Take your phone out first (or turn on the option below), then pick a cheat: the menu closes and the "
                            "code is pressed for you (LB+RB held, then the D-pad), on a controller or the keyboard. A cheat works "
                            "once the game has unlocked cheats in your save: Check Cheats Unlocked says whether it has.", {}, false));
         if (!g_cheat.note.empty())
             v.push_back(button("Status: " + g_cheat.note, "", {}, false));
         if (!g_money.note.empty())
             v.push_back(button("Check: " + g_money.note, "", {}, false));
-        // Money (Add Money, the balance, pickups) is on the Money & Cheats page (vi_money.hpp), which links here.
+        // Money (Add/Remove Money, the balance) is on its own Money page (vi_money.hpp).
         v.push_back(button("Check Cheats Unlocked", "Reads whether cheats are unlocked in your save (the unlock the game's cheat "
                            "script checks).", [] { g_money.start(); }, p));
         v.push_back(check("Take The Phone Out First", "Presses D-pad up before the code (a guess: it may not be the phone button).",

@@ -48,6 +48,12 @@ inline std::vector<hud_text> &hud() {
     static std::vector<hud_text> v;
     return v;
 }
+// Whether this tick's HUD text is wanted: the host sends the HUD four times a second, so text is kept (and the pages'
+// HUD drawn) only on those ticks.
+inline bool &hud_due() {
+    static bool d = true;
+    return d;
+}
 inline int &frame_count() {
     static int f = 0;
     return f;
@@ -62,7 +68,7 @@ struct ImDrawList {
     template <class... A> void AddTriangleFilled(A &&...) {}
     void AddText(ImFont *, float, const ImVec2 &at, ImU32, const char *text, const char *end = nullptr, float = 0.0f,
                  const ImVec4 * = nullptr) {
-        if (text)
+        if (text && vx_asi::hud_due())
             vx_asi::hud().push_back({at.x, at.y, end ? std::string(text, end) : std::string(text)});
     }
     void AddText(const ImVec2 &at, ImU32 c, const char *text, const char *end = nullptr) {

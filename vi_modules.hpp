@@ -7,6 +7,9 @@
 #if __has_include("vi_self.hpp")
 #include "vi_self.hpp"
 #endif
+#if __has_include("vi_self.hpp") && __has_include("vi_clothes.hpp")
+#include "vi_clothes.hpp"
+#endif
 #if __has_include("vi_vehicle.hpp")
 #include "vi_vehicle.hpp"
 #endif

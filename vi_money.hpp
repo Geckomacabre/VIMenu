@@ -1,9 +1,10 @@
 // VI Menu: Money & Cheats (was Money & Pickups; the game's cheat codes page is linked from it). A real Add Money (an amount of your choice, its balance read before and after and put in
-// the log) and a Spawn Pickups page (cash piles, a money bag, the game's drugs and contraband items). Page ids 1100-1199
-// (vmenu.hpp "VI Menu modules").
+// the log). The pickups (cash piles, a money bag), dropping and selling need a larp update: one line on the Money page says
+// so (the Spawn Pickups page stays registered, unlinked); Drugs & Contraband shows once an item key is known. Page ids
+// 1100-1199 (vmenu.hpp "VI Menu modules").
 // SPDX-License-Identifier: GPL-3.0-or-later
 //
-// What the game does (decompiled scripts, build b99f876b; G:\Emulators\fork-review\natives3\money.json):
+// What the game does (decompiled scripts, build b99f876b; fork-review/natives3\money.json):
 // - Story money is not a native value: it is the inventory item currency_cash (joaat 0x7C407083) held in cash
 //   containers (pocket 0x7B78A969, bank 0x33D93B8C). Scripts change it only with a script transaction; no native
 //   adds it. SET_PED_MONEY is the cash a ped drops, not your balance.
@@ -24,6 +25,11 @@
 // - World items (VI_CREATE_WORLD_ITEM_ASYNC 0x369B62E9F091CA37) are async and larp has no wrapper for them yet: the
 //   rows that would drop a pickup on the ground say "needs a larp update" and call nothing. Until then a pickup is
 //   given straight into your inventory (cash: added on the spot), with a notice.
+// - Setting cash exactly (Set Cash To / Set Bank To / Set Stash To): ported from Kerosene (github.com/ACDevkit/Kerosene,
+//   MIT; src/wallet.cpp, which credits KillianG/gta6-mod-sdk and letilav0/VISE set_cash_bucket, both MIT): vimenu.asi
+//   finds your cash item the way the game's own balance getters do and writes its count (vi_wallet.hpp). The page posts
+//   the made-up hash wallet_set; before and after are the game's getters, read again 1.5 s later, and for carried cash
+//   also the inventory count native as Add Money reads it. Game image 1.0.2.1 under larp only; Experimental.
 #pragma once
 #include <windows.h>
 #include <cstdint>
@@ -33,6 +39,7 @@
 #include <vector>
 #include "vmenu.hpp"
 #include "vi_self.hpp"
+#include "vi_wallet.hpp"
 
 namespace vx::vi::money {
 
@@ -55,10 +62,17 @@ constexpr uint32_t reason_default = 0xE4DF46D5u; // joaat("default"): the give r
 constexpr const char *larp_update = "needs a larp update";
 // What one run of the game's playercash body adds (0xCB466D0841607AEC.ysc.cs:138631), capped by pocket and bank space.
 constexpr int64_t cheat_cash = 250000;
+// The cash you carry stops at $20,000 (in game 2026-12-08: one $250,000 run took $9 to $20,000).
+constexpr int64_t carry_cap = 20000;
 // larp's cash call (script_call 0xFFFFFF09): a made-up hash vimenu.asi takes for it (no game native has it). ret[0]: 1
 // ran, 0 the cheat object had no owner yet. Errors: 5 no script_call in this larp, 6 the LB/RB handler did not come in
 // time (or the call failed), 8 larp refused it (an older larp, LARP_SHVI_CASH not 1, or one of its checks).
 inline constexpr nat::native larp_cash = {"larp: the game's playercash body (0xFFFFFF09)", 0x4C41525043415348ull, 0, 0, 1, "larp"};
+
+// The exact set (vimenu.asi run_wallet, vi_wallet.hpp): a made-up hash ("VIMNWALT") the asi takes itself, never a game
+// native. Cells (bucket 0 cash / 1 bank / 2 stash, amount; 0 only reads); ret[0] vi_wallet.hpp result, [1] before, [2]
+// after, [3] stacks, [4..7] the game's cash, bank, stash, total.
+inline constexpr nat::native wallet_set = {"vimenu: set cash exactly (the game's inventory code)", 0x56494D4E57414C54ull, 0, 2, 1, "vimenu"};
 
 // An inventory item the game gives (drugs, contraband, loot). key: its item key (joaat of the item name).
 struct goods { const char *label; uint32_t key; const char *what; };
@@ -188,6 +202,9 @@ struct give_job {
             return finish(what + ": " + (before >= 0 ? money(before) : std::string("could not be read")) + ids);
         }
         case 3:
+            if (slot < 0 && key == currency_cash && quantity > 0 && before >= carry_cap)
+                return finish(what + ": you already carry " + money(before) + ", the most the game lets you carry. Spend some, "
+                              "then Add Money again.");
             if (slot < 0) {
                 // Cash: larp runs the game's playercash body ($250,000 a run); anything else: the give native.
                 const bool ok = key == currency_cash ? post(&larp_cash, {}) : post(&give_weapon_async, give_item_args(g_me.ped, key, quantity));
@@ -229,11 +246,18 @@ struct give_job {
                     return finish(what + ": given " + money(quantity) + ", the balance could not be read back" + ids);
                 }
                 const int64_t d = after - before;
+                // The cash you carry stops at the game's limit: say so plainly (the cheat body fills the pocket first,
+                // then puts the rest in the bank if it has room, which this balance does not show).
+                const bool capped = key == currency_cash && after >= carry_cap;
                 if (d <= 0)
                     return finish(what + ": no change (" + money(before) + " -> " + money(after) + "): " +
-                                  (key == currency_cash ? std::string("the game added nothing (pocket and bank full?)")
-                                                        : std::string("the game did not take it this way (the give takes weapon specs only)")) +
+                                  (capped ? "you carry " + money(after) + ", the most the game lets you carry. Spend some, then Add Money again."
+                                   : key == currency_cash ? std::string("the game added nothing (pocket and bank full?)")
+                                                          : std::string("the game did not take it this way (the give takes weapon specs only)")) +
                                   ids);
+                if (capped && repeats == 0)
+                    return finish(what + ": " + money(before) + " -> " + money(after) + " (+" + money(d) + "). You now carry " + money(after) +
+                                  ", the most the game lets you carry; the rest of the run went to your bank if it had room" + ids);
                 if (repeats > 0) {
                     note(what + ": " + money(before) + " -> " + money(after) + " (+" + money(d) + "), " + std::to_string(repeats) + " more" + ids);
                     break;
@@ -249,6 +273,124 @@ struct give_job {
 };
 inline give_job g_give;
 
+// ---------------------------------------------------------------- set exactly, and read back
+
+// One set at a time: (cash only) the inventory count read as Add Money reads it, the set (its own read-back: the game's
+// getters before and after the write), a pause, the game's getters read again, (cash only) the count read again.
+struct set_job {
+    int step = 0; // 0 idle; 1 inventory id; 2 count before; 3 the set; 4 pause; 5 read again; 6 count after; 7 the line
+    uint32_t bucket = 0;
+    int64_t amount = 0;
+    std::string what;
+    uint64_t inventory = 0;
+    int64_t count_before = -1, count_after = -1;
+    uint64_t set_r[8] = {}, again_r[8] = {};
+    bool again_ok = false;
+    int slot = -1;
+    DWORD at = 0;
+    bool busy() const { return step != 0; }
+
+    void start(uint32_t b, int64_t v, std::string label) {
+        if (busy() || !g_me.have || v < 1) return;
+        bucket = b;
+        amount = v;
+        what = std::move(label);
+        inventory = 0;
+        count_before = count_after = -1;
+        again_ok = false;
+        slot = -1;
+        step = b == wallet::WALLET ? 1 : 3;
+        note(what + ": reading...");
+    }
+    // 0 running, 1 done (r filled), -1 failed (r[0] the error).
+    int poll(uint64_t r[8]) {
+        if (slot < 0) return -1;
+        const uint32_t st = g_ch.state(slot);
+        if (st != tr::DONE && st != tr::FAILED) return 0;
+        for (int i = 0; i < 8; ++i) r[i] = g_ch.rets(slot)[i];
+        const uint32_t e = g_ch.b ? g_ch.b->s[slot].error : 0;
+        g_ch.free(slot);
+        slot = -1;
+        if (st == tr::FAILED) r[0] = e;
+        return st == tr::DONE ? 1 : -1;
+    }
+    bool post(const nat::native *n, const std::vector<uint64_t> &a) {
+        slot = n ? g_ch.post(n, a) : -1;
+        return slot >= 0;
+    }
+    void finish(const std::string &s) {
+        step = 0;
+        note(s);
+    }
+    static std::string usd(int64_t v) {
+        char b[40];
+        std::snprintf(b, sizeof(b), "$%lld", static_cast<long long>(v));
+        return b;
+    }
+
+    void tick() {
+        if (!step) return;
+        uint64_t r[8] = {};
+        switch (step) {
+        case 1:
+            if (slot < 0) { post(find("_INVENTORY_GET_INVENTORY_ID_FROM_PED"), {g_me.ped[0], g_me.ped[1]}); return; }
+            if (const int s = poll(r); s == 0) return;
+            else if (s > 0) inventory = r[0] & 0xFFFFFFFFull;
+            step = 2;
+            return;
+        case 2:
+        case 6:
+            if (slot < 0) { post(find("_INVENTORY_GET_INVENTORY_ITEM_COUNT_WITH_ITEMID"), {inventory, currency_cash, 1}); return; }
+            if (const int s = poll(r); s == 0) return;
+            else if (s > 0) (step == 2 ? count_before : count_after) = static_cast<int64_t>(r[0]);
+            step = step == 2 ? 3 : 7;
+            return;
+        case 3:
+            if (slot < 0) {
+                if (post(&wallet_set, {bucket, static_cast<uint64_t>(amount)}))
+                    note(what + ": setting " + wallet::bucket_name(bucket) + " to " + usd(amount) + "...");
+                return;
+            }
+            if (const int s = poll(r); s == 0) return;
+            else if (s < 0)
+                return finish(what + ": not done: the host did not take the request (code " + std::to_string(r[0]) + "): it needs vimenu.asi under larp");
+            for (int i = 0; i < 8; ++i) set_r[i] = r[i];
+            if (set_r[0] != wallet::OK)
+                return finish(what + ": not done: " + wallet::text(static_cast<uint32_t>(set_r[0])) + " (the log's \"vimenu: wallet:\" line says more)");
+            at = GetTickCount() + 1500;
+            step = 4;
+            return;
+        case 4:
+            if (GetTickCount() < at) return;
+            step = 5;
+            return;
+        case 5:
+            if (slot < 0) { post(&wallet_set, {bucket, 0}); return; }
+            if (const int s = poll(r); s == 0) return;
+            else if (s > 0 && r[0] == wallet::OK) { again_ok = true; for (int i = 0; i < 8; ++i) again_r[i] = r[i]; }
+            step = bucket == wallet::WALLET ? 6 : 7;
+            return;
+        case 7: {
+            const int64_t before = static_cast<int64_t>(set_r[1]), after = static_cast<int64_t>(set_r[2]);
+            const int64_t later = again_ok ? static_cast<int64_t>(again_r[1]) : -1;
+            std::string s = what + ": " + wallet::bucket_name(bucket) + " " + usd(before) + " -> " + usd(after);
+            const int64_t wanted = std::min(amount, bucket == wallet::WALLET ? wallet::wallet_cap : wallet::bank_cap);
+            if (after != wanted) s += " (asked " + usd(wanted) + ")";
+            s += again_ok ? (later == after ? ", still " + usd(later) + " 1.5 s later" : ", but " + usd(later) + " 1.5 s later (the game changed it)")
+                          : ", not read again";
+            if (bucket == wallet::WALLET)
+                s += "; inventory count " + (count_before >= 0 ? usd(count_before) : std::string("not read")) + " -> " +
+                     (count_after >= 0 ? usd(count_after) : std::string("not read"));
+            char ids[120];
+            std::snprintf(ids, sizeof(ids), " [game cash %lld, bank %lld, stash %lld, total %lld]", static_cast<long long>(set_r[4]),
+                          static_cast<long long>(set_r[5]), static_cast<long long>(set_r[6]), static_cast<long long>(set_r[7]));
+            return finish(s + ids);
+        }
+        }
+    }
+};
+inline set_job g_set;
+
 // ---------------------------------------------------------------- settings
 
 // The game adds cash $250,000 a run (its playercash body), so the amounts are whole runs.
@@ -257,6 +399,13 @@ inline int g_amount = 0; // $250,000
 inline int g_pile_amount = 5000, g_piles = 5;
 inline int g_bag_amount = 50000;
 inline int g_goods_count = 1;
+// Set Cash To: the amount picked from these (carried cash stops at $20,000).
+inline constexpr int64_t exact_amounts[] = {1, 100, 500, 1000, 2500, 5000, 10000, 15000, 20000, 50000, 100000, 250000,
+                                            1000000, 10000000, 100000000, 999999999};
+inline int g_exact = 8; // $20,000
+// Custom (the list's last entry): an amount of your own, in $100 steps (hold left/right) or $1 with the fine row.
+inline int g_custom_hundreds = 50; // $5,000
+inline int g_custom_units = 0;
 
 inline std::vector<std::string> amount_names() {
     std::vector<std::string> v;
@@ -274,16 +423,57 @@ inline item status_row() { return button("Status: " + (g_note.empty() ? std::str
 
 inline void page_money(std::vector<item> &v, bool p, bool x) {
     v.push_back(status_row());
-    v.push_back(list("Amount", "How much Add Money gives ($250,000 a run of the game's cash cheat).", &g_amount, amount_names()));
-    v.push_back(button("Add Money", std::string("Runs the game's own playercash body ($250,000 to your pocket, then the bank, as far as "
-                       "they have room) as often as the amount needs, pressing LB+RB for each run, and reads your balance before and "
-                       "after (in the log). Needs larp-sf-cash started with LARP_SHVI_CASH=1.") + vm::exp_note,
-                       [] { g_give.start(currency_cash, static_cast<int32_t>(cheat_cash), static_cast<int>(amounts[g_amount] / cheat_cash), "Add Money"); },
-                       p && x && !g_give.busy()));
+    // Add Money (2026-12-08): the cheat adds $250,000 a run and the game refuses a run that would take the carried cash past
+    // $20,000 ($12 + $250,000 added nothing). With Experimental on, the carried cash is set to $20,000 through the game's own
+    // inventory code instead (Set Cash To's path), which works from any balance.
+    v.push_back(button("Add Money", x ? "Fills the cash you carry up to $20,000 (the game's limit) through the game's own inventory code, "
+                                        "and reads your balance before and after. You need some cash already."
+                                      : "Fills the cash you carry with the game's own money code ($250,000 runs; the game refuses a run that "
+                                        "would take you past $20,000, so turn on Experimental to fill to $20,000 from any balance).",
+                       [x] {
+                           if (x) g_set.start(wallet::WALLET, wallet::wallet_cap, "Add Money");
+                           else g_give.start(currency_cash, static_cast<int32_t>(cheat_cash), 1, "Add Money");
+                       },
+                       p && !g_give.busy() && !g_set.busy()));
+    // Exact amounts (ported from Kerosene, MIT; vi_wallet.hpp): the game's own inventory code, no money cheat.
+    {
+        std::vector<std::string> names;
+        for (int64_t a : exact_amounts) names.push_back(set_job::usd(a));
+        names.push_back("Custom");
+        v.push_back(list("Exact Amount", "The amount the three rows below set. Custom: your own amount with the two rows under it.", &g_exact, names));
+        const bool custom = g_exact >= static_cast<int>(sizeof(exact_amounts) / sizeof(exact_amounts[0]));
+        if (custom) {
+            v.push_back(islider("Custom Amount ($100s)", "Your amount in hundreds: 50 is $5,000, 200 is $20,000 (hold to move fast).",
+                                &g_custom_hundreds, 0, 10000000, 1));
+            v.push_back(islider("Custom Amount (+$1s)", "Adds 0-99 dollars to the amount above.", &g_custom_units, 0, 99, 1));
+        }
+        const int64_t a = custom ? std::max<int64_t>(1, static_cast<int64_t>(g_custom_hundreds) * 100 + g_custom_units) : exact_amounts[g_exact];
+        const bool can = p && x && !g_set.busy() && !g_give.busy();
+        const std::string carry = a > wallet::wallet_cap ? set_job::usd(wallet::wallet_cap) + " (the most you can carry)" : set_job::usd(a);
+        v.push_back(button("Set Cash To " + carry, "Makes the cash you carry exactly this much (at most $20,000, the game's limit), "
+                           "through the game's own inventory code; the balance is read before and after and logged. You need some cash "
+                           "already (an empty wallet has no cash item to set)." + std::string(vm::exp_note),
+                           [a] { g_set.start(wallet::WALLET, a, "Set Cash To"); }, can));
+        v.push_back(button("Set Bank To " + set_job::usd(a), "Makes your bank balance exactly this much (other bank stacks are lowered if "
+                           "needed), read before and after and logged." + std::string(vm::exp_note),
+                           [a] { g_set.start(wallet::BANK, a, "Set Bank To"); }, can));
+        v.push_back(button("Set Stash To " + set_job::usd(a), "Makes your cash stash exactly this much, read before and after and "
+                           "logged." + std::string(vm::exp_note), [a] { g_set.start(wallet::STASH, a, "Set Stash To"); }, can));
+    }
+    // The game takes cash only through priced purchase recipes (e.g. the phone shop: 0x947D998BD81F7AC1.ysc.cs func_202000
+    // checks the price, then shared func_96D5F5 -> func_96D917 hands the recipe all cash stacks of the container); no
+    // script function found takes an amount of your choice away, so this stays off (2026-12-08).
+    v.push_back(button("Remove Money", "Takes cash away from what you carry. Not yet: the game takes cash only through its priced "
+                       "purchases, and no way to take an amount of your choice was found.", {}, false));
     v.push_back(button("Read Balance", "Reads the cash item's count in your inventory (no change made).",
                        [] { g_give.start(currency_cash, 0, 0, "Balance"); }, p && !g_give.busy()));
-    v.push_back(sub("Spawn Pickups", "Cash piles, a money bag, drugs and contraband.", P_PICKUPS));
-    v.push_back(sub("Cheat Codes", "The game's own cheat codes (weapons, health, wanted level...), entered for you.", vm::CHEATS));
+    // Drugs & Contraband once an item key is known (goods_list has only the cash wad yet, which Add Money gives).
+    if constexpr (sizeof(goods_list) / sizeof(goods_list[0]) > 1)
+        v.push_back(sub("Drugs & Contraband", "The game's drug and contraband items, given to you.", P_ITEMS));
+    // Spawn Pickups (cash piles, a money bag) had only greyed rows: one line here instead (its page stays registered).
+    v.push_back(button("Pickups, Drop & Sell: Need A Larp Update", "Cash piles, a money bag, and dropping or selling items: "
+                       "world items (VI_CREATE_WORLD_ITEM_ASYNC) or a script transaction, " + std::string(larp_update) + ". The "
+                       "game adds cash only through its own money code: Add Money above.", {}, false));
 }
 
 inline void page_pickups(std::vector<item> &v, bool p, bool x) {
@@ -315,9 +505,9 @@ inline void page_items(std::vector<item> &v, bool p, bool x) {
     if constexpr (sizeof(goods_list) / sizeof(goods_list[0]) <= 1)
         v.push_back(button("No Item Keys Known Yet", "No drug or contraband item key was found in the scripts (loot and trunk "
                            "transactions take them from parameters). Rows appear here once they are found.", {}, false));
-    v.push_back(button("Drop On The Ground", std::string("World items (VI_CREATE_WORLD_ITEM_ASYNC): ") + larp_update + ".", {}, false));
-    v.push_back(button("Sell", std::string("The game sells through a script inventory transaction (reason 'sell', shared.ysc.cs "
-                       "func_706617), no native: ") + larp_update + ".", {}, false));
+    v.push_back(button("Drop & Sell: Need A Larp Update", std::string("Dropping is a world item (VI_CREATE_WORLD_ITEM_ASYNC); the "
+                       "game sells through a script inventory transaction (reason 'sell', shared.ysc.cs func_706617), no native: ") +
+                       larp_update + ".", {}, false));
 }
 
 // ---------------------------------------------------------------- registration
@@ -329,8 +519,8 @@ inline bool reg_pages = [] {
     return true;
 }();
 inline bool reg_main = vm::register_main([](std::vector<item> &v, bool, bool) {
-    v.push_back(sub("Money & Cheats", "Add Money (balance read back), pickups, drugs, and the game's cheat codes.", P_MONEY));
+    v.push_back(sub("Money", "Add Money, set your cash, bank or stash exactly, and your balance.", P_MONEY));
 });
-inline bool reg_tick = vm::register_tick([] { g_give.tick(); });
+inline bool reg_tick = vm::register_tick([] { g_give.tick(); g_set.tick(); });
 
 } // namespace vx::vi::money

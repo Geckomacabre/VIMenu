@@ -3,8 +3,12 @@
 // presses pad buttons, and checks what it asks larp to draw and which natives it calls.
 // SPDX-License-Identifier: GPL-3.0-or-later
 //
-// harness.exe <ScriptHookVI.dll> <vimenu.asi>   (exit 0: every check passed)
+// harness.exe <ScriptHookVI.dll> <vimenu.asi> [larp-image-b99f876b74d4a77f.dll]   (exit 0: every check passed)
+// The third argument, larp's prepared copy of the game image (mapped, never run): the rows that check the game's code
+// and write its memory (Snow On The Ground, Set Cash To) are then checked against the real bytes; without it, that they
+// say why and change nothing.
 #include <windows.h>
+#include <algorithm>
 #include <cstdint>
 #include <cstdio>
 #include <cstring>
@@ -51,12 +55,20 @@ bool g_cash_takes = true;
 int g_failures = 0;
 int32_t g_tid = 0; // the script thread GET_ID_OF_THIS_THREAD answers (larp runs the plugin under a different one each frame)
 bool g_in_car = false;   // GET_VEHICLE_PED_IS_USING answers vehicle 0x3333:0x4444 (else 0: on foot)
-bool g_sprinting = false; // IS_PED_SPRINTING answers 1
+float g_speed = 7.5f;     // GET_ENTITY_SPEED answers it
+// Super Jump and Fast Run move the player by coordinates: while g_echo, GET_ENTITY_COORDS on the player answers where
+// SET_ENTITY_COORDS last put them (g_pos), and each frame they move g_run_x along x by themselves (their own running).
+bool g_echo = false;
+float g_pos[3] = {-5457.2f, -7297.6f, 6.7f};
+float g_run_x = 0.0f;
+long g_frames = 0; // ticks run
 // ViceHook ideas (MIT) in our menu: the other story character's ped (VI_GET_SECONDARY_PLAYER_PED answers 0x7777:0x8888,
 // GET_ENTITY_COORDS on it answers (100, 200, g_other_z)); IS_PED_SHOOTING answers g_shooting; while g_aiming,
 // GET_ENTITY_PLAYER_IS_FREE_AIMING_AT writes 0x5555:0x6666 and answers 1.
 float g_other_z = 30.0f;
 bool g_shooting = false, g_aiming = false;
+// The game image, mapped (not run: no imports bound, no entry point) when harness.exe has a third argument; 0 if not.
+uint64_t g_image = 0;
 
 const char *name_of(uint64_t h) {
     for (const auto &n : vx::nat::all)
@@ -64,7 +76,8 @@ const char *name_of(uint64_t h) {
     // The vehicle look natives the menu declares itself (vi_vehicle.hpp), not in natives.hpp.
     if (h == 0xF8D9720AB9633C40ull) return "_ADD_VEHICLE_RECIPE";
     if (h == 0xBAF45734DD937C4Eull) return "_REMOVE_VEHICLE_RECIPE";
-    if (h == 0x49332DB0E89E355Eull) return "_IS_VEHICLE_RECIPE_BIT_SET";
+    if (h == 0xAC7E989CA0303B7Aull) return "_GET_VEHICLE_RECIPE_CATEGORY";
+    if (h == 0x5F92584040AFFA8Bull) return "_GET_VEHICLE_RECIPE_IN_CATEGORY";
     if (h == 0x2A3EF9B7C56C783Aull) return "_IS_RECIPE_AVAILABLE_FOR_VEHICLE";
     if (h == 0x2D3301DFFC5A2B99ull) return "SUPPRESS_NEONS_ON_VEHICLE";
     // vi_self.hpp's own entry (natives_more's _GET_LOCAL_PLAYER hash).
@@ -86,10 +99,30 @@ void native_init(uint64_t h) { g_hash = h; g_args.clear(); }
 void native_push64(uint64_t v) { g_args.push_back(v); }
 std::set<uint64_t> g_hashes; // every native hash that reached the game
 std::vector<std::vector<uint64_t>> g_switches; // CHANGE_PLAYER_PED's arguments, each call (it answers 1: switched)
+// The Clothing picker's reads (vi_clothes.hpp), answered by a rule on the item key so any item list works: a piece fits
+// your model when key % 3 == 0 (its variant 0x7A000000 | the key's low 16 bits), its slot is hats when the key is odd,
+// shirts when even. _0x702229C7017811F7 (add a piece to a request) is recorded with the finalize calls made before it.
+int g_fit_calls = 0, g_fit_yes = 0, g_slot_calls = 0;
+struct add_seen { std::vector<uint64_t> args; size_t script_calls_before; };
+std::vector<add_seen> g_adds;
+size_t script_calls_now();
 uint64_t *native_call() {
     std::memset(g_ret, 0, sizeof(g_ret));
     g_hashes.insert(g_hash);
     if (g_hash == 0x0AB768C90340657Cull) { g_switches.push_back(g_args); g_ret[0] = 1; return g_ret; }
+    if (g_hash == 0x8822848B713C385Eull) {
+        ++g_fit_calls;
+        const bool fit = g_args.size() == 3 && g_args[0] == 0x1111 && g_args[1] == 0x2222 && g_args[2] % 3 == 0;
+        g_fit_yes += fit;
+        g_ret[0] = fit ? (0x7A000000ull | (g_args[2] & 0xFFFF)) : 0;
+        return g_ret;
+    }
+    if (g_hash == 0xDD880D8F2B9452E2ull) {
+        ++g_slot_calls;
+        g_ret[0] = g_args.size() == 1 && (g_args[0] & 1) ? 0x9925C067ull : 0x1B3E549Cull;
+        return g_ret;
+    }
+    if (g_hash == 0x702229C7017811F7ull) { g_adds.push_back({g_args, script_calls_now()}); g_ret[0] = 1; return g_ret; }
     // Appearance requests: a new request is 0x60043; the captures say they read the ped.
     if (g_hash == 0xF3C87E2F9F2FF6B1ull) { g_ret[0] = 0x60043; return g_ret; }
     if (g_hash == 0xC4A66B60B1AB2291ull || g_hash == 0x01905CE10F8F2159ull || g_hash == 0xB50C7619AE6B8700ull) { g_ret[0] = 1; return g_ret; }
@@ -111,13 +144,26 @@ uint64_t *native_call() {
         out[1] = 0x6666;
         g_ret[0] = 1;
     }
+    else if (name == "GET_ENTITY_COORDS" && g_echo) { g_ret[0] = f32(g_pos[0]) | (f32(g_pos[1]) << 32); g_ret[1] = f32(g_pos[2]); }
+    else if (name == "SET_ENTITY_COORDS" && g_echo && g_args.size() == 9 && g_args[0] == 0x1111 && g_args[1] == 0x2222) {
+        g_pos[0] = as_f32(g_args[2]);
+        g_pos[1] = as_f32(g_args[2] >> 32);
+        g_pos[2] = as_f32(g_args[3]);
+    }
     else if (name == "GET_ENTITY_COORDS") { g_ret[0] = f32(-5457.2f) | (f32(-7297.6f) << 32); g_ret[1] = f32(6.7f); }
     else if (name == "GET_ENTITY_HEADING") { g_ret[0] = f32(90.0f); }
-    else if (name == "GET_ENTITY_SPEED") { g_ret[0] = f32(7.5f); }
+    else if (name == "GET_ENTITY_SPEED") { g_ret[0] = f32(g_speed); }
     else if (name == "GET_PED_MAX_HEALTH") { g_ret[0] = 200; }
+    else if (name == "GET_ENTITY_MODEL" && g_args.size() == 2 && g_args[0] == 0x1111 && g_args[1] == 0x2222) { g_ret[0] = 0xFBF1DAE41545B75Dull; } // Jason
     else if (name == "HAS_MODEL_LOADED") { g_ret[0] = 1; }
+    // Vehicle looks: every recipe is in category 0x77; the vehicle has in it the last recipe added (as if the game's
+    // queue ran), so the menu's delayed read-back says TOOK.
+    else if (name == "_GET_VEHICLE_RECIPE_CATEGORY") { g_ret[0] = 0x77; }
+    else if (name == "_GET_VEHICLE_RECIPE_IN_CATEGORY") {
+        const auto &a = g_last_args["_ADD_VEHICLE_RECIPE"];
+        g_ret[0] = a.size() == 3 ? a[2] : 0;
+    }
     else if (name == "GET_VEHICLE_PED_IS_USING" && g_in_car) { g_ret[0] = 0x3333; g_ret[1] = 0x4444; }
-    else if (name == "IS_PED_SPRINTING") { g_ret[0] = g_sprinting ? 1 : 0; }
     else if (name == "_INVENTORY_GET_INVENTORY_ID_FROM_PED") { g_ret[0] = 0x77; }
     else if (name == "_INVENTORY_GET_INVENTORY_ITEM_COUNT_WITH_ITEMID") {
         g_ret[0] = g_args.size() == 3 && g_args[0] == 0x77 && static_cast<uint32_t>(g_args[1]) == 0x7C407083u ? static_cast<uint64_t>(g_cash) : 0;
@@ -183,13 +229,15 @@ int32_t script_call(uint32_t program, uint32_t offset, const uint64_t *args, uin
     // The player switch answers 1 (switched); the cash call 1 (the game's playercash body ran).
     if (retc) ret[0] = offset == 0xFFFFFF04u || offset == 0xFFFFFF09u ? 1 : reinterpret_cast<uint64_t>(t);
     if (pin) *pin = ++g_pins;
-    // The game's playercash body adds $250,000 while g_cash_takes (pocket and bank with room).
-    if (offset == 0xFFFFFF09u && g_cash_takes)
-        g_cash += 250000;
+    // The game's playercash body adds $250,000 while g_cash_takes: the pocket (what the count reads) up to the $20,000
+    // you can carry, the rest to the bank (not read here).
+    if (offset == 0xFFFFFF09u && g_cash_takes && g_cash < 20000)
+        g_cash = g_cash + 250000 < 20000 ? g_cash + 250000 : 20000;
     g_script_calls.push_back({program, offset, argc, std::vector<uint64_t>(args, args + argc), reinterpret_cast<uint64_t>(t), pin ? g_pins : 0});
     return 0;
 }
 int32_t script_unpin(uint64_t pin) { g_unpins.push_back(pin); return 0; }
+size_t script_calls_now() { return g_script_calls.size(); }
 void finish_task(uint64_t task) {
     auto *t = reinterpret_cast<uint8_t *>(task);
     t[0x12] = 5;
@@ -201,8 +249,11 @@ vx_asi::larp_api g_larp = {4, sizeof(vx_asi::larp_api), menu_show, menu_hide, hu
 vx_asi::larp_api g_larp_v1 = {1, static_cast<uint32_t>(offsetof(vx_asi::larp_api, script_call)), menu_show, menu_hide, hud_show, hud_hide, hold_input, pad_buttons, nullptr, nullptr};
 
 void ticks(int n) {
-    for (int i = 0; i < n; ++i)
+    for (int i = 0; i < n; ++i) {
+        ++g_frames;
+        if (g_echo) g_pos[0] += g_run_x; // the frame before this tick: the player's own running
         SwitchToFiber(g_script_fiber);
+    }
 }
 // Holds `buttons` for a tick, then lets go for a tick.
 void press(uint32_t buttons) {
@@ -347,6 +398,11 @@ int main(int argc, char **argv) {
     if (!shvi) { std::printf("FAIL ScriptHookVI.dll not loaded (%lu)\n", GetLastError()); return 1; }
     auto set_host = reinterpret_cast<int (*)(const api *)>(reinterpret_cast<void *>(GetProcAddress(shvi, "shvi_set_host")));
     check(set_host && set_host(&g_api) == 1, "ScriptHookVI.dll takes the host table (version 1)");
+    if (argc > 3) {
+        g_image = reinterpret_cast<uint64_t>(LoadLibraryExA(argv[3], nullptr, DONT_RESOLVE_DLL_REFERENCES));
+        check(g_image != 0 && GetModuleHandleW(L"larp-image-b99f876b74d4a77f.dll") == reinterpret_cast<HMODULE>(g_image),
+              "the game image is mapped as larp-image-b99f876b74d4a77f.dll (not run)");
+    }
     HMODULE asi = LoadLibraryA(argv[2]);
     check(asi != nullptr, "vimenu.asi loads");
     if (!asi) return 1;
@@ -724,6 +780,108 @@ int main(int argc, char **argv) {
         }
         while (title(g_menu) != main_title && g_menu_shown) press(0x8);
     }
+    // Clothing picker (vi_clothes.hpp): opening Clothing reads, a few a tick, which listed pieces fit your model
+    // (_0x8822848B713C385E) and then the slot of each that fits (_0xDD880D8F2B9452E2), keeps it in VIMenu-Clothing.ini,
+    // lists the slots, and a piece pressed is put on: full look captured, _0x702229C7017811F7(request, item | variant << 32),
+    // then finalize and apply through larp's look wrappers, with one "vimenu: clothing:" line.
+    {
+        while (title(g_menu) != main_title && g_menu_shown) press(0x8);
+        auto go = [](const char *label) {
+            for (int i = 0; i < 60; ++i) {
+                if (selected(g_menu).rfind(label, 0) == 0) return true;
+                press(0x80);
+            }
+            return false;
+        };
+        auto logged = [](const char *t) { for (const auto &l : g_logs) if (l.find(t) != std::string::npos) return true; return false; };
+        check(g_fit_calls == 0 && g_slot_calls == 0, "no clothing reads before the Clothing page is opened");
+        bool there = go("Player Related Options");
+        if (there) { press(0x4); there = go("Player Appearance"); }
+        if (there) { press(0x4); there = go("Clothing"); }
+        if (there) press(0x4);
+        check(there && (title(g_menu) == "CLOTHING" || title(g_menu) == "Clothing"), "Player Related Options > Player Appearance > Clothing opens");
+        if (there && g_menu.find("No Clothing List In This Build") != std::string::npos) {
+            std::printf("SKIP the Clothing picker: built without vi_clothing_data.hpp (game-derived, not in the public source)\n");
+        } else if (there) {
+            int most = 0;
+            for (int i = 0; i < 6000 && g_menu.find("Hats (") == std::string::npos; ++i) {
+                const int before = g_fit_calls + g_slot_calls;
+                ticks(1);
+                most = std::max(most, g_fit_calls + g_slot_calls - before);
+            }
+            show("Clothing, read");
+            check(g_fit_calls > 0 && g_slot_calls == g_fit_yes, ("every listed piece asked once, the slot only of those that fit (" +
+                  std::to_string(g_fit_calls) + " fit reads, " + std::to_string(g_fit_yes) + " fit, " + std::to_string(g_slot_calls) + " slot reads)").c_str());
+            check(most <= 16, ("at most 16 reads a tick (" + std::to_string(most) + ")").c_str());
+            const int fits = g_fit_yes;
+            int hats = 0, shirts = 0;
+            {
+                const size_t h = g_menu.find("Hats ("), s = g_menu.find("Shirts (");
+                if (h != std::string::npos) hats = std::atoi(g_menu.c_str() + h + 6);
+                if (s != std::string::npos) shirts = std::atoi(g_menu.c_str() + s + 8);
+            }
+            check(hats > 0 && shirts > 0 && hats + shirts == fits, ("the slots listed with their counts: Hats " + std::to_string(hats) + ", Shirts " +
+                  std::to_string(shirts)).c_str());
+            check(logged(("vimenu: clothing: read model FBF1DAE41545B75D: " + std::to_string(fits) + " of " + std::to_string(g_fit_calls) + " pieces fit").c_str()),
+                  "... and the read summed up in one log line");
+            {
+                std::string ini = argv[2];
+                ini = ini.substr(0, ini.find_last_of("\\/") + 1) + "VIMenu-Clothing.ini";
+                FILE *f = nullptr;
+                std::string text;
+                if (fopen_s(&f, ini.c_str(), "rb") == 0 && f) {
+                    char b[4096];
+                    size_t n;
+                    while ((n = fread(b, 1, sizeof(b), f)) > 0) text.append(b, n);
+                    fclose(f);
+                }
+                check(text.find("[Model FBF1DAE41545B75D]") != std::string::npos && text.find("Items=") != std::string::npos,
+                      "... and kept in VIMenu-Clothing.ini next to the menu");
+                check(logged("vimenu: clothing: slots 1-2 of 2: Hats ") && logged(", Shirts "), "... the slots logged with their counts");
+            }
+            const int reads0 = g_fit_calls;
+            press(0x8);
+            press(0x4); // Clothing again: same model, nothing read again
+            wait_real(600);
+            check(g_fit_calls == reads0, "opened again as the same character: nothing read again");
+            there = go("Hats (");
+            if (there) { press(0x4); there = go("Wear 1."); }
+            check(there, "Clothing > Hats > Wear 1. ... is there");
+            if (there) {
+                const size_t adds0 = g_adds.size(), calls0 = g_script_calls.size();
+                press(0x4);
+                for (int i = 0; i < 40 && g_script_calls.size() == calls0; ++i) { wait_real(100); ticks(2); }
+                bool key_ok = false;
+                if (g_adds.size() == adds0 + 1) {
+                    const auto &a = g_adds.back();
+                    const uint64_t key = a.args.size() == 2 ? a.args[1] : 0;
+                    const uint32_t item = static_cast<uint32_t>(key), variant = static_cast<uint32_t>(key >> 32);
+                    key_ok = a.args.size() == 2 && a.args[0] == 0x60043 && item % 3 == 0 && (item & 1) &&
+                             variant == (0x7A000000u | (item & 0xFFFF)) && a.script_calls_before == calls0;
+                }
+                check(key_ok, "A on a hat: _0x702229C7017811F7(request, hat | its variant for your model << 32), before the finalize");
+                check(g_script_calls.size() == calls0 + 1 && g_script_calls.back().offset == 0xFFFFFF05u && g_script_calls.back().cells[0] == 0x60043,
+                      "... then the look finalized through the look wrapper (0xFFFFFF05)");
+                if (g_script_calls.size() == calls0 + 1) {
+                    finish_task(g_script_calls.back().task);
+                    for (int i = 0; i < 40 && g_script_calls.size() == calls0 + 1; ++i) { wait_real(100); ticks(2); }
+                    check(g_script_calls.size() == calls0 + 2 && g_script_calls.back().offset == 0xFFFFFF06u && g_script_calls.back().cells[0] == 0x1111,
+                          "... and applied to you (0xFFFFFF06)");
+                    if (g_script_calls.size() == calls0 + 2) finish_task(g_script_calls.back().task);
+                    bool done = false;
+                    for (int i = 0; i < 40 && !done; ++i) {
+                        wait_real(100);
+                        ticks(2);
+                        for (const auto &l : g_logs)
+                            done |= l.find("vimenu: clothing: wear Hats 1 (item ") != std::string::npos && l.find("_0x702229C7017811F7(60043, ") != std::string::npos &&
+                                    l.find(") -> 1, finalize loaded -> done") != std::string::npos;
+                    }
+                    check(done, "... one 'vimenu: clothing: wear Hats 1 ...' line with the calls and answers, ending done");
+                }
+            }
+        }
+        while (title(g_menu) != main_title && g_menu_shown) press(0x8);
+    }
     // Money & Cheats > Cheat Codes > Add Money ($250,000): the game's own money cheat (LB+RB, then U R D L U L D R) pressed
     // through larp's pad_press.
     {
@@ -735,10 +893,9 @@ int main(int argc, char **argv) {
             }
             return false;
         };
-        bool there = go("Money & Cheats");
-        if (there) { press(0x4); there = go("Cheat Codes"); }
+        bool there = go("Cheat Codes");
         if (there) { press(0x4); there = go("Add Money ($250,000)"); }
-        check(there, "Money & Cheats > Cheat Codes > Add Money ($250,000) is there and on");
+        check(there, "Cheat Codes > Add Money ($250,000) is there and on");
         if (there) {
             g_presses.clear();
             press(0x4);
@@ -772,9 +929,9 @@ int main(int argc, char **argv) {
         };
         auto logged = [](const char *t) { for (const auto &l : g_logs) if (l.find(t) != std::string::npos) return true; return false; };
         auto wait_log = [&](const char *t) { for (int i = 0; i < 60 && !logged(t); ++i) wait_real(100); return logged(t); };
-        bool there = go("Money & Cheats");
+        bool there = go("Money");
         if (there) { press(0x4); there = title(g_menu) == "MONEY" && go("Add Money"); }
-        check(there, "Money & Cheats > Add Money is there");
+        check(there, "Money > Add Money is there");
         if (!there) show("Money & Cheats > Add Money not reached");
         if (there) {
             g_cash = 1000;
@@ -782,8 +939,9 @@ int main(int argc, char **argv) {
             const size_t calls0 = g_script_calls.size();
             const int reads0 = g_calls["_INVENTORY_GET_INVENTORY_ITEM_COUNT_WITH_ITEMID"];
             press(0x4);
-            check(wait_log("vimenu: money: Add Money: $1000 -> $251000 (+$250000)"),
-                  "Add Money gives $250,000 by default and logs the balance before and after ($1000 -> $251000)");
+            check(wait_log("vimenu: money: Add Money: $1000 -> $20000 (+$19000)"),
+                  "Add Money runs the game's $250,000 cash body and logs the balance before and after ($1000 -> $20000)");
+            check(logged("You now carry $20000, the most the game lets you carry"), "... and says plainly that it stopped at the carry limit");
             check(g_calls["_INVENTORY_GET_INVENTORY_ITEM_COUNT_WITH_ITEMID"] == reads0 + 2 && g_calls["_INVENTORY_GET_INVENTORY_ID_FROM_PED"] > 0,
                   "... reading the count twice, from the player's inventory (_INVENTORY_GET_INVENTORY_ID_FROM_PED)");
             const auto &a = g_last_args["_INVENTORY_GET_INVENTORY_ITEM_COUNT_WITH_ITEMID"];
@@ -796,25 +954,32 @@ int main(int argc, char **argv) {
             }
             check(!g_hashes.count(0xF6B90B9A3B4F8493ull) && !g_hashes.count(0x4C41525043415348ull),
                   "... and neither VI_GIVE_ITEM_TO_PED_ASYNC nor the made-up cash hash reaches the game as a native");
+            // At the limit already: nothing is called, the row says why.
+            wait_real(300);
+            const size_t calls1 = g_script_calls.size();
+            press(0x4);
+            check(wait_log("vimenu: money: Add Money: you already carry $20000, the most the game lets you carry"),
+                  "at the $20,000 carry limit it says so");
+            check(g_script_calls.size() == calls1, "... and does not run the cash body");
             // The game not taking it: the balance stays, the row says so.
+            g_cash = 500;
             g_cash_takes = false;
             wait_real(300);
             press(0x4);
-            check(wait_log("vimenu: money: Add Money: no change ($251000 -> $251000)") && logged("the game added nothing"),
-                  "when the balance does not change, it says so");
+            check(wait_log("vimenu: money: Add Money: no change ($500 -> $500)") && logged("the game added nothing"),
+                  "when the balance does not change below the limit, it says so");
             g_cash_takes = true;
             wait_real(300);
-            // Spawn Pickups > Spawn Cash Piles: the game adds cash only in $250,000 runs, so the row calls nothing.
-            there = go("Spawn Pickups");
-            if (there) { press(0x4); there = title(g_menu) == "SPAWN PICKUPS" && go("Spawn Cash Piles"); }
-            check(there, "Money > Spawn Pickups > Spawn Cash Piles is there");
+            // The pickups (cash piles, a money bag), dropping and selling: one greyed line on the Money page (the game adds
+            // cash only in $250,000 runs, and world items need a larp update), and pressing it calls nothing.
+            there = go("Pickups, Drop & Sell: Need A Larp Update");
+            check(there, "Money: one line says the pickups, dropping and selling need a larp update");
+            check(g_menu.find("Spawn Pickups") == std::string::npos, "... and no Spawn Pickups page of greyed rows");
             if (there) {
                 const size_t piles0 = g_script_calls.size();
                 press(0x4);
                 wait_real(500);
-                check(g_script_calls.size() == piles0, "Spawn Cash Piles calls nothing (cash comes only in $250,000 runs: Add Money)");
-                there = go("Drop Piles On The Ground");
-                check(there && g_menu.find("needs a larp update") != std::string::npos, "dropping piles on the ground says it needs a larp update");
+                check(g_script_calls.size() == piles0, "... pressing it calls nothing (cash comes only in $250,000 runs: Add Money)");
             }
         }
         check(!g_hashes.count(0x369B62E9F091CA37ull), "VI_CREATE_WORLD_ITEM_ASYNC is never called");
@@ -963,8 +1128,10 @@ int main(int argc, char **argv) {
         } else check(false, "Commit Suicide is on Player Options");
         while (title(g_menu) != main_title && g_menu_shown) press(0x8);
     }
-    // Super Jump (no Experimental needed since its natives are script-confirmed): the jump button with the menu closed
-    // gives an upward speed every tick for 300 ms, damage off meanwhile, and the jump's height in the log 4 s later.
+    // Super Jump (no Experimental needed since its natives are script-confirmed): pad X (the game's jump; A sprints)
+    // with the menu closed reads where the player is, then lifts them by coordinates 8 m up over 500 ms, ahead along the
+    // heading (90: -x) at their speed (7.5) + 2 m/s, with damage off; presses meanwhile are ignored; one log line per
+    // jump once it lands; damage on again 3 s after the landing.
     {
         while (title(g_menu) != main_title && g_menu_shown) press(0x8);
         auto go = [](const char *label) {
@@ -993,19 +1160,38 @@ int main(int argc, char **argv) {
         check(logged("vimenu: Super Jump on"), "... said in the log");
         if (there) {
             for (int i = 0; i < 8 && g_menu_shown; ++i) press(0x8);
-            const int kicks = g_calls["SET_ENTITY_VELOCITY"];
-            press(0x4); // A: jump
-            wait_real(1000);
-            const int k = g_calls["SET_ENTITY_VELOCITY"] - kicks;
-            check(k >= 2, ("the jump button gives upward speed tick after tick (" + std::to_string(k) + " SET_ENTITY_VELOCITY)").c_str());
+            g_echo = true;
+            g_pos[0] = -5457.2f; g_pos[1] = -7297.6f; g_pos[2] = 6.7f;
+            g_run_x = 0.0f;
+            const int moves = g_calls["SET_ENTITY_COORDS"], kicks = g_calls["SET_ENTITY_VELOCITY"];
+            press(0x4); // A sprints in the game: no jump
+            wait_real(300);
+            check(g_calls["SET_ENTITY_COORDS"] == moves && !logged("vimenu: super jump pressed"), "A (the game's sprint) does not jump");
+            press(0x10); // X: jump
+            press(0x10); // ... pressed again while going up: ignored, never restarted
+            press(0x10);
+            wait_real(900);
+            const int m = g_calls["SET_ENTITY_COORDS"] - moves;
+            check(m >= 3, ("X lifts the player tick after tick (" + std::to_string(m) + " SET_ENTITY_COORDS)").c_str());
+            const auto &a = g_last_args["SET_ENTITY_COORDS"];
+            const float x_ = a.size() == 9 ? as_f32(a[2]) : 0.0f, y_ = a.size() == 9 ? as_f32(a[2] >> 32) : 0.0f, z_ = a.size() == 9 ? as_f32(a[3]) : 0.0f;
+            check(a.size() == 9 && a[0] == 0x1111 && a[1] == 0x2222 && z_ > 14.6f && z_ < 14.8f && x_ < -5461.8f && x_ > -5462.1f && y_ > -7297.7f && y_ < -7297.5f,
+                  ("... to 8 m up and 4.75 m ahead along the heading (" + std::to_string(x_) + ", " + std::to_string(y_) + ", " + std::to_string(z_) + ")").c_str());
             const auto &v = g_last_args["SET_ENTITY_VELOCITY"];
-            check(v.size() == 4 && as_f32(v[3]) == 16.0f, "... 16 m/s up");
+            check(g_calls["SET_ENTITY_VELOCITY"] > kicks && v.size() == 4 && as_f32(v[3]) == 0.0f && as_f32(v[2]) < -9.4f && as_f32(v[2]) > -9.6f,
+                  "... and at the top only the forward speed is left to carry the fall (SET_ENTITY_VELOCITY -9.5, 0 up)");
             check(g_last_args["SET_ENTITY_CAN_BE_DAMAGED"] == std::vector<uint64_t>{0x1111, 0x2222, 0}, "... with damage off for the landing");
-            check(logged("vimenu: check super jump (right after the kicks): velocity"), "... and the speed it kept read back");
-            wait_real(3500);
-            check(logged("vimenu: check super jump: "), "the jump's height in the log 4 s later");
-            wait_real(2000);
-            check(g_last_args["SET_ENTITY_CAN_BE_DAMAGED"] == std::vector<uint64_t>{0x1111, 0x2222, 1}, "damage on again after the landing");
+            wait_real(1200);
+            check(logged("vimenu: check super jump: from (-5457.2, -7297.6, 6.7) put 8 m up over 500 ms in "), "one log line per jump, once it lands: the start and the lift");
+            check(logged("moves; read +8.0 m right after the lift, highest read +8.0 m; landed at (-5462.0, -7297.6, 14.7)"),
+                  "... the height read right after the lift and the landing");
+            check(logged("; 2 more presses ignored meanwhile"), "... and the presses while it went on, ignored");
+            int presses = 0;
+            for (const auto &l : g_logs) presses += l.find("vimenu: super jump pressed") != std::string::npos;
+            check(presses == 1, "... one jump for the three presses");
+            wait_real(3200);
+            check(g_last_args["SET_ENTITY_CAN_BE_DAMAGED"] == std::vector<uint64_t>{0x1111, 0x2222, 1}, "damage on again 3 s after the landing");
+            g_echo = false;
             press(0x800 | 0x200); // the menu again
             while (title(g_menu) != main_title && g_menu_shown) press(0x8);
             there = go("Player Related Options");
@@ -1015,8 +1201,9 @@ int main(int argc, char **argv) {
             check(there && right_of_selected(g_menu) == "[ ]", "Super Jump off");
         }
         while (title(g_menu) != main_title && g_menu_shown) press(0x8);
-    // Fast Run: while sprinting on foot with the menu closed, a push each tick along the heading (90: -x) up to the
-    // boost times a normal sprint (1.6 x 7 = 11.2 m/s), none once the sprint stops, and the sprint's top speed logged.
+    // Fast Run: while the player runs on foot (speed 7.5, moving 0.75 m along -x a tick), every second tick they are put
+    // ahead by coordinates (at most 0.75 m more than their own running), none while a pad menu holds the input, none
+    // once they stall against something or stop, and one log line per run.
     {
         while (title(g_menu) != main_title && g_menu_shown) press(0x8);
         auto go = [](const char *label) {
@@ -1037,24 +1224,37 @@ int main(int argc, char **argv) {
         if (there) press(0x4);
         check(there && right_of_selected(g_menu) == "[x]", "Fast Run on");
         if (there) {
-            const int open_pushes = g_calls["SET_ENTITY_VELOCITY"];
-            g_sprinting = true;
+            g_echo = true;
+            g_pos[0] = -5457.2f; g_pos[1] = -7297.6f; g_pos[2] = 6.7f;
+            g_run_x = -0.75f;
+            g_speed = 7.5f;
+            const int open_moves = g_calls["SET_ENTITY_COORDS"];
             wait_real(400);
-            check(g_calls["SET_ENTITY_VELOCITY"] == open_pushes, "no push while the menu is open");
+            check(g_calls["SET_ENTITY_COORDS"] == open_moves, "no push while a pad menu is open (it keeps the input from the game)");
             for (int i = 0; i < 8 && g_menu_shown; ++i) press(0x8);
-            wait_real(1000);
-            const int pushes = g_calls["SET_ENTITY_VELOCITY"] - open_pushes;
-            check(pushes >= 3, ("sprinting with the menu closed: a push tick after tick (" + std::to_string(pushes) + " SET_ENTITY_VELOCITY)").c_str());
-            const auto &v = g_last_args["SET_ENTITY_VELOCITY"];
-            const float vx_ = v.size() == 4 ? as_f32(v[2]) : 0.0f, vy_ = v.size() == 4 ? as_f32(v[2] >> 32) : 1.0f;
-            check(v.size() == 4 && v[0] == 0x1111 && v[1] == 0x2222 && vx_ < -11.1f && vx_ > -11.3f && vy_ > -0.01f && vy_ < 0.01f,
-                  ("... on the player, along the heading at 1.6 x 7 m/s (" + std::to_string(vx_) + ", " + std::to_string(vy_) + ")").c_str());
-            g_sprinting = false;
+            const int moves = g_calls["SET_ENTITY_COORDS"];
+            const long f0 = g_frames;
+            const float x0 = g_pos[0];
+            wait_real(1500);
+            const int pushes = g_calls["SET_ENTITY_COORDS"] - moves;
+            const float own = (g_frames - f0) * 0.75f, went = x0 - g_pos[0];
+            check(pushes >= 4, ("running with the menu closed: put ahead every second tick (" + std::to_string(pushes) + " SET_ENTITY_COORDS)").c_str());
+            const auto &a = g_last_args["SET_ENTITY_COORDS"];
+            const float y_ = a.size() == 9 ? as_f32(a[2] >> 32) : 0.0f, z_ = a.size() == 9 ? as_f32(a[3]) : 0.0f;
+            check(a.size() == 9 && a[0] == 0x1111 && a[1] == 0x2222 && y_ > -7297.7f && y_ < -7297.5f && z_ == 6.7f,
+                  ("... the player, along their own step (-x), z kept on flat ground (" + std::to_string(y_) + ", " + std::to_string(z_) + ")").c_str());
+            check(went > own + 2.0f, ("... ahead of their own running (" + std::to_string(went) + " m against " + std::to_string(own) + " m of their own)").c_str());
+            g_run_x = 0.0f; // into a wall: the speed still reads 7.5, they no longer move
             wait_real(300);
-            const int after = g_calls["SET_ENTITY_VELOCITY"];
-            wait_real(500);
-            check(g_calls["SET_ENTITY_VELOCITY"] == after, "the push stops once the sprint stops");
-            check(logged("vimenu: check fast run boost: "), "... and the sprint's top speed is in the log");
+            const int stuck = g_calls["SET_ENTITY_COORDS"];
+            wait_real(600);
+            check(g_calls["SET_ENTITY_COORDS"] == stuck, "no push once their own step stalls (a wall)");
+            g_speed = 0.5f; // stopped
+            wait_real(1000);
+            check(logged("vimenu: check fast run: ") && logged("of it pushed; own speed read up to 7.5 m/s"),
+                  "one log line per run: start, end, metres pushed and their own top speed");
+            g_speed = 7.5f;
+            g_echo = false;
             press(0x800 | 0x200);
             while (title(g_menu) != main_title && g_menu_shown) press(0x8);
             there = go("Player Related Options");
@@ -1063,11 +1263,14 @@ int main(int argc, char **argv) {
             if (there) press(0x4);
             check(there && right_of_selected(g_menu) == "[ ]", "Fast Run off");
         }
-        g_sprinting = false;
+        g_echo = false;
+        g_run_x = 0.0f;
+        g_speed = 7.5f;
         while (title(g_menu) != main_title && g_menu_shown) press(0x8);
     // Vehicle looks (Experimental off): paint and neon are the game's recipes, added straight with
     // 0xF8D9720AB9633C40(vehicle, hash) as the scripts do, never gated on 0x2A3EF9B7C56C783A; a second colour takes the
-    // first off; the neon switch is SUPPRESS_NEONS_ON_VEHICLE 0 for on, 1 for off; each action logged with a read-back.
+    // first off; the neon switch is SUPPRESS_NEONS_ON_VEHICLE 0 for on, 1 for off; each action logged with a read-back:
+    // the recipe's category (0xAC7E989CA0303B7A) and, from 0.5 s on, what the vehicle has in it (0x5F92584040AFFA8B).
     {
         while (title(g_menu) != main_title && g_menu_shown) press(0x8);
         auto go = [](const char *label) {
@@ -1104,10 +1307,14 @@ int main(int argc, char **argv) {
                   "a paint is added straight: _ADD_VEHICLE_RECIPE(vehicle, joaat(EXTERIOR_PAINT1_COLOUR_BLACK)), Experimental off");
             check(g_calls["_IS_RECIPE_AVAILABLE_FOR_VEHICLE"] <= avail0 + 1 && g_calls["_ADD_VEHICLE_RECIPE"] >= 1,
                   "... not gated on 0x2A3EF9B7C56C783A (asked once after, for the log only)");
-            wait_real(400);
+            wait_real(1600);
             check(logged("vimenu: vehicle look: _ADD_VEHICLE_RECIPE(vehicle, EXTERIOR_PAINT1_COLOUR_BLACK (") &&
-                      logged("; read back: 0x49332DB0E89E355E 0, 0x2A3EF9B7C56C783A 0"),
-                  "... and the log names it with both read-backs");
+                      logged("; read back: category 00000077, fits this model (0x2A3EF9B7C56C783A) 0; in category after ") &&
+                      logged(" ms: EXTERIOR_PAINT1_COLOUR_BLACK (") &&
+                      logged("): TOOK: the vehicle has it"),
+                  "... and the log names it with its category and what the vehicle has in it once the game's queue ran");
+            check(g_last_args["_GET_VEHICLE_RECIPE_IN_CATEGORY"] == std::vector<uint64_t>{0x3333, 0x4444, 0x77},
+                  "... read as the scripts do: 0x5F92584040AFFA8B(vehicle, category)");
             press(0x200); // the next paint
             wait_real(800);
             check(g_last_args["_REMOVE_VEHICLE_RECIPE"] == std::vector<uint64_t>{0x3333, 0x4444, black} &&
@@ -1255,14 +1462,15 @@ int main(int argc, char **argv) {
         if (there) {
             press(0x4);
             check(title(g_menu).find("ALL PEOPLE & ANIMALS") != std::string::npos, "it opens the groups page");
-            check(g_menu.find("Story characters (2)") != std::string::npos && g_menu.find("Characters (205)") != std::string::npos &&
-                      g_menu.find("Women (115)") != std::string::npos && g_menu.find("Becomes Them") != std::string::npos,
-                  "the groups show with their counts (2 story, 205 characters, 115 women), Become mode first");
-            there = go("Characters (205)");
+            check(g_menu.find("Story: Jason & Lucia (2)") != std::string::npos && g_menu.find("Cutscene Characters: Men (73)") != std::string::npos &&
+                      g_menu.find("Cutscene Characters: Women (41)") != std::string::npos &&
+                      g_menu.find("Mission & Encounter People: Women (115)") != std::string::npos && g_menu.find("Becomes Them") != std::string::npos,
+                  "the groups show with their counts (2 story, 73 cutscene men, 41 cutscene women, 115 mission women), Become mode first");
+            there = go("Cutscene Characters (Not Sorted) (91)");
             if (there) {
                 press(0x4);
                 check(g_menu.find("Abel") != std::string::npos && g_menu.find("Alex") != std::string::npos,
-                      "Characters lists people by name (Abel, Alex ...)");
+                      "Cutscene Characters (Not Sorted) lists people by name (Abel, Alex ...)");
                 go("Abel"); // past the status row a finished job leaves on top
                 check(g_menu.find("cs_abel") != std::string::npos, "the selected one's description names its model (cs_abel)");
                 std::string bad;
@@ -1291,7 +1499,7 @@ int main(int argc, char **argv) {
                     check(told, "... and the Status row says you are Abel now");
                 }
             } else {
-                check(false, "Characters (205) is on the groups page");
+                check(false, "Cutscene Characters (Not Sorted) (91) is on the groups page");
             }
         }
         // Become Nearest Person: around you the game answers you, so it is asked again beside you; the switch goes to
@@ -1442,6 +1650,119 @@ int main(int argc, char **argv) {
             check(right_of_selected(g_menu) == "[ ]" && g_calls["SET_CLOCK_TIME"] == held && logged("vimenu: follow PC clock off"),
                   "Follow PC Clock off: no more SET_CLOCK_TIME, the clock runs on (logged)");
             wait_real(2200); // the settings autosave (every 2 s) with it off
+        }
+        while (title(g_menu) != main_title && g_menu_shown) press(0x8);
+    }
+
+    // Ported from Kerosene (MIT): World Related Options > Snow On The Ground (the game's snow level override at
+    // image+0xAB46408, written only after the bytes of its reader at image+0x1F6D020 are checked, the value found put back
+    // when off) and Money > Set Cash To / Set Bank To (vi_wallet.hpp, run by vimenu.asi for the made-up hash
+    // 0x56494D4E57414C54, never passed to the game as a native). Without the game image they say why and change nothing;
+    // with it the real bytes are checked, the snow value written and read back, and the cash path stops at "no player"
+    // (the mapped image never ran, so it has no player) before calling any game code.
+    {
+        while (title(g_menu) != main_title && g_menu_shown) press(0x8);
+        auto go = [](const char *label) {
+            for (int i = 0; i < 80; ++i) {
+                if (selected(g_menu).rfind(label, 0) == 0) return true;
+                press(0x80);
+            }
+            return false;
+        };
+        auto logged_from = [](size_t from, const char *t) {
+            for (size_t i = from; i < g_logs.size(); ++i)
+                if (g_logs[i].find(t) != std::string::npos) return true;
+            return false;
+        };
+        auto wait_from = [&](size_t from, const char *t) { for (int i = 0; i < 40 && !logged_from(from, t); ++i) wait_real(100); return logged_from(from, t); };
+        bool there = go("Misc Settings");
+        if (there) { press(0x4); there = go("Experimental Features"); }
+        if (there && right_of_selected(g_menu) == "[ ]") press(0x4);
+        check(there && right_of_selected(g_menu) == "[x]", "Experimental Features on for Snow and Set Cash To");
+        while (title(g_menu) != main_title && g_menu_shown) press(0x8);
+
+        there = go("World Related Options");
+        if (there) { press(0x4); there = go("Snow On The Ground"); }
+        check(there && right_of_selected(g_menu) == "[ ]", "World Related Options > Snow On The Ground is there, off");
+        if (there && !g_image) {
+            const size_t from = g_logs.size();
+            press(0x4);
+            check(wait_from(from, "vimenu: snow: not written (on): the game image (larp-image-b99f876b74d4a77f.dll) is not loaded"),
+                  "without the game image Snow On The Ground says why and writes nothing");
+            check(right_of_selected(g_menu) == "[ ]", "... and stays off");
+        } else if (there) {
+            float *snow = reinterpret_cast<float *>(g_image + 0xAB46408);
+            *snow = -0.01f; // what the game's start-up (FUN_1415ddcb0) leaves there
+            const int levels = g_calls["GET_SNOW_LEVEL"];
+            size_t from = g_logs.size();
+            press(0x4);
+            check(wait_from(from, "vimenu: snow: on: override at image+0xAB46408 -0.01 -> 0.80, read back 0.80"),
+                  "Snow on: the reader's bytes checked, 0.80 written to image+0xAB46408 and read back (logged)");
+            check(*snow == 0.8f && right_of_selected(g_menu) == "[x]", "... the image holds 0.80, the row is on");
+            wait_real(1500);
+            check(g_calls["GET_SNOW_LEVEL"] == levels + 1 && logged_from(from, "vimenu: snow: the game's snow level (GET_SNOW_LEVEL) is now"),
+                  "... and GET_SNOW_LEVEL is read once a second later, logged");
+            from = g_logs.size();
+            *snow = -0.01f; // the game's start-up again (a new session)
+            wait_real(2600);
+            check(*snow == 0.8f && logged_from(from, "vimenu: snow: put back (the game reset it): override at image+0xAB46408 -0.01 -> 0.80"),
+                  "... put back when the game resets it (logged)");
+            from = g_logs.size();
+            press(0x4);
+            check(wait_from(from, "vimenu: snow: off, the game's value back: override at image+0xAB46408 0.80 -> -0.01, read back -0.01") &&
+                      *snow == -0.01f && right_of_selected(g_menu) == "[ ]",
+                  "Snow off: the value found before (-0.01) is put back and read back (logged)");
+            // Another build's code: one byte of the reader changed, nothing is written.
+            auto *code = reinterpret_cast<uint8_t *>(g_image + 0x1F6D020 + 11);
+            DWORD old = 0;
+            if (VirtualProtect(code, 1, PAGE_EXECUTE_READWRITE, &old)) {
+                const uint8_t keep = *code;
+                *code ^= 0xFF;
+                from = g_logs.size();
+                press(0x4);
+                check(wait_from(from, "vimenu: snow: not written (on): the game's snow code (image+0x1F6D020) is not the bytes 1.0.2.1 has there") &&
+                          *snow == -0.01f && right_of_selected(g_menu) == "[ ]",
+                      "with the reader's bytes changed Snow writes nothing, stays off and says why");
+                *code = keep;
+                VirtualProtect(code, 1, old, &old);
+            } else {
+                check(false, "the image's code page can be made writable for the changed-bytes check");
+            }
+        }
+        while (title(g_menu) != main_title && g_menu_shown) press(0x8);
+
+        there = go("Money");
+        if (there) { press(0x4); there = title(g_menu) == "MONEY" && go("Exact Amount"); }
+        check(there && right_of_selected(g_menu).find("$20000") != std::string::npos, "Money > Exact Amount is there ($20000 at first)");
+        if (there) { press(0x80); there = selected(g_menu) == "Set Cash To $20000"; }
+        check(there, "... then Set Cash To $20000, next to Add Money");
+        if (there) {
+            const char *why = g_image ? "no player character right now" : "not available on this game image";
+            const size_t from = g_logs.size();
+            const size_t scripts = g_script_calls.size();
+            const int counts = g_calls["_INVENTORY_GET_INVENTORY_ITEM_COUNT_WITH_ITEMID"];
+            press(0x4);
+            check(wait_from(from, (std::string("vimenu: money: Set Cash To: not done: ") + why).c_str()),
+                  (std::string("Set Cash To says why it did nothing: ") + why).c_str());
+            check(logged_from(from, g_image ? "vimenu: wallet: no player character right now"
+                                            : "vimenu: wallet: not available: the game image (larp-image-b99f876b74d4a77f.dll) is not loaded"),
+                  g_image ? "... vimenu.asi checked the 12 functions' bytes in the image and found no player (logged)"
+                          : "... vimenu.asi logged that the game image is not loaded");
+            check(logged_from(from, "vimenu: calls 56494d4e57414c54(0, 4e20)"), "... the request went to vimenu.asi as (cash, 20000), logged");
+            check(g_calls["_INVENTORY_GET_INVENTORY_ITEM_COUNT_WITH_ITEMID"] == counts + 1, "... after the cash count was read once, as Add Money reads it");
+            check(g_script_calls.size() == scripts && !g_hashes.count(0x56494D4E57414C54ull),
+                  "... no script_call, and the made-up hash never reaches the game as a native");
+            press(0x80);
+            check(selected(g_menu) == "Set Bank To $20000", "Set Bank To $20000 is next");
+            const size_t from2 = g_logs.size();
+            const int counts2 = g_calls["_INVENTORY_GET_INVENTORY_ITEM_COUNT_WITH_ITEMID"];
+            press(0x4);
+            check(wait_from(from2, (std::string("vimenu: money: Set Bank To: not done: ") + why).c_str()) &&
+                      logged_from(from2, "vimenu: calls 56494d4e57414c54(1, 4e20)") &&
+                      g_calls["_INVENTORY_GET_INVENTORY_ITEM_COUNT_WITH_ITEMID"] == counts2,
+                  "Set Bank To: (bank, 20000) to vimenu.asi, says why, no cash count read");
+            press(0x80);
+            check(selected(g_menu) == "Set Stash To $20000", "Set Stash To $20000 is next");
         }
         while (title(g_menu) != main_title && g_menu_shown) press(0x8);
     }

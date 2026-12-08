@@ -24,13 +24,16 @@
 #include <cstdarg>
 #include <cstdio>
 #include <cstring>
+#include <deque>
 #include <string>
+#include <unordered_map>
 #include <vector>
 #include "../feed.h"
 #include "../trainer_menu.hpp"
 #include "../police.hpp"
 #include "../vmenu.hpp"
 #include "../vi_modules.hpp"
+#include "../vi_wallet.hpp"
 #include "larp_api.h"
 
 namespace vx_asi {
@@ -83,11 +86,18 @@ struct call_log {
     struct last { uint64_t hash, digest, at; };
     std::vector<last> seen;
 
+    // By hash through an index made on first use (a scan of the ~1,800 natives ran for every call logged).
     static const char *name_of(uint64_t hash) {
-        for (const auto &n : vx::nat::all)
-            if (n.hash == hash)
-                return n.name;
-        return nullptr;
+        static const std::unordered_map<uint64_t, const char *> index = [] {
+            std::unordered_map<uint64_t, const char *> m;
+            m.reserve(sizeof(vx::nat::all) / sizeof(vx::nat::all[0]));
+            for (const auto &n : vx::nat::all)
+                m.emplace(n.hash, n.name);
+            return m;
+        }();
+        const auto it = index.find(hash);
+        // A hash only VISE names (natives_vise.hpp): its name in the log too.
+        return it == index.end() ? vx::nat::vise_name(hash) : it->second;
     }
     static bool polled(const char *name) {
         static const char *const reads[] = {"PLAYER_PED_ID", "GET_ENTITY_COORDS", "GET_VEHICLE_PED_IS_USING",
@@ -98,9 +108,11 @@ struct call_log {
                 return true;
         return false;
     }
+    // The Clothing picker's reads (vi_clothes.hpp): thousands, once per ped model; it logs them in one "vimenu: clothing:" line.
+    static bool quiet(uint64_t hash) { return hash == 0x8822848B713C385Eull || hash == 0xDD880D8F2B9452E2ull; }
     void note(const vx::tr::slot &s, const uint64_t *args, uint32_t argc, const char *text, uint64_t now) {
         const char *name = name_of(s.hash);
-        if (polled(name))
+        if (polled(name) || quiet(s.hash))
             return;
         uint64_t d = 1469598103934665603ull;
         auto mix = [&d](uint64_t v) { d = (d ^ v) * 1099511628211ull; };
@@ -108,8 +120,14 @@ struct call_log {
             mix(args[i]);
         for (const char *t = text; *t; ++t)
             mix(static_cast<unsigned char>(*t));
-        // Moves (No Clip's, one a tick while flying) at most once a second.
-        const bool move = name && std::strcmp(name, "SET_ENTITY_COORDS") == 0;
+        // Calls made every tick while something moves (No Clip, Fast Run and Super Jump's pushes, the flying car,
+        // nitro, the freecam, black hole and magnet) at most once a second each: a log line a tick otherwise.
+        static const char *const moves[] = {"SET_ENTITY_COORDS", "SET_ENTITY_VELOCITY", "SET_ENTITY_ROTATION",
+                                            "SET_VEHICLE_FORWARD_SPEED", "SET_CAM_COORD", "SET_CAM_ROT",
+                                            "SET_FOCUS_POS_AND_VEL"};
+        bool move = false;
+        for (const char *m : moves)
+            move |= name && std::strcmp(name, m) == 0;
         for (auto &l : seen)
             if (l.hash == s.hash) {
                 if ((l.digest == d && now < l.at + 5000) || (move && now < l.at + 1000))
@@ -201,6 +219,12 @@ constexpr uint32_t become_offset = 0xFFFFFF04u;
 // hash ("LARPCASH", vi_money.hpp larp_cash) with no cells.
 constexpr uint64_t cash_hash = 0x4C41525043415348ull;
 constexpr uint32_t cash_offset = 0xFFFFFF09u;
+// Setting cash exactly (Money > Set Cash To / Set Bank To / Set Stash To): the game's own inventory code, called from
+// here on the script thread (vi_wallet.hpp, ported from Kerosene, MIT). The money page posts this made-up hash
+// ("VIMNWALT", vi_money.hpp wallet_set; no game native has it) with cells (bucket 0 cash / 1 bank / 2 stash, amount;
+// amount 0 only reads). ret: [0] result (vi_wallet.hpp), [1] before, [2] after, [3] stacks, [4..7] the game's cash, bank,
+// stash and total after. Never passed on to the game as a native.
+constexpr uint64_t wallet_hash = 0x56494D4E57414C54ull;
 constexpr uint32_t pad_lb_rb = 0x400u | 0x800u; // LARP_PAD_LEFT_SHOULDER | LARP_PAD_RIGHT_SHOULDER
 const wrapper_route *route_of(uint64_t hash) {
     for (const auto &r : wrapper_routes)
@@ -502,6 +526,8 @@ struct channel_host {
             return run_become(s, now, first);
         if (s.hash == cash_hash)
             return run_cash(s, now, first);
+        if (s.hash == wallet_hash)
+            return run_wallet(s, now, first);
         if (const char *name = async_name(s.hash)) {
             const wrapper_route *route = route_of(s.hash);
             if (route && larp_has_script_call(g_larp))
@@ -615,6 +641,33 @@ struct channel_host {
         for (int i = 0; i < vx::tr::rets; ++i)
             s.ret[i] = 0;
         s.ret[0] = r;
+        ++s.calls;
+        ++b->calls;
+        return true;
+    }
+
+    // Cash set exactly (wallet_hash above): vi_wallet.hpp's checks, the write and the game's getters read back, logged.
+    // Always DONE (the result in ret[0]) unless the request itself is malformed (FAILED, error 1).
+    bool run_wallet(vx::tr::slot &s, uint64_t now, bool first) {
+        if (first)
+            g_calls.note(s, s.arg, s.argc, "", now);
+        if (s.argc != 2) {
+            log("vimenu: wallet: not run: %u cells, 2 expected (bucket, amount)", s.argc);
+            s.error = 1;
+            ++b->refused;
+            s.state.store(vx::tr::FAILED, std::memory_order_release);
+            return false;
+        }
+        const vx::vi::wallet::outcome o = vx::vi::wallet::apply(static_cast<uint32_t>(s.arg[0]), static_cast<int64_t>(s.arg[1]));
+        log("vimenu: wallet: %s", o.line);
+        s.ret[0] = o.result;
+        s.ret[1] = static_cast<uint64_t>(o.before);
+        s.ret[2] = static_cast<uint64_t>(o.after);
+        s.ret[3] = o.stacks;
+        s.ret[4] = static_cast<uint64_t>(o.cash);
+        s.ret[5] = static_cast<uint64_t>(o.bank);
+        s.ret[6] = static_cast<uint64_t>(o.stash);
+        s.ret[7] = static_cast<uint64_t>(o.total);
         ++s.calls;
         ++b->calls;
         return true;
@@ -742,21 +795,69 @@ bool repeats(int vk) {
     }
 }
 
+// The keys read through keys() / g_rt (the menu's keys, the open key, No Clip's, the jump key); the modules read the
+// rest themselves (GetAsyncKeyState). Polling only these, not all 255, takes the thread from ~127,000 key reads a
+// second to ~12,000. Made once, when the thread starts (after load_settings: the open key is known).
+int g_watched[32];
+int g_nwatched = 0;
+void watch_keys() {
+    const int vks[] = {VK_UP, VK_DOWN, VK_LEFT, VK_RIGHT, VK_PRIOR, VK_NEXT, VK_RETURN, VK_BACK, VK_NUMPAD0, VK_NUMPAD2,
+                       VK_NUMPAD4, VK_NUMPAD5, VK_NUMPAD6, VK_NUMPAD8, VK_SPACE, VK_SHIFT, VK_CONTROL, 'W', 'A', 'S', 'D',
+                       g_open_vk};
+    g_nwatched = 0;
+    for (int vk : vks) {
+        if (vk <= 0 || vk >= 256) continue;
+        bool seen = false;
+        for (int i = 0; i < g_nwatched; ++i) seen |= g_watched[i] == vk;
+        if (!seen && g_nwatched < static_cast<int>(std::size(g_watched))) g_watched[g_nwatched++] = vk;
+    }
+}
+
+// The menu's keys as events, in the order they went down (and their repeats), from the key thread to the script thread
+// (one writer, one reader). The per-key counts above gave each key one press a tick and read_key took only the first
+// key of a fixed order, so a second key pressed in the same tick (down then select, a fast tap of each) was lost.
+constexpr uint32_t kq_size = 64;
+constexpr uint16_t kq_repeat = 0x100; // a held key's repeat, not a press
+uint16_t g_kq[kq_size];
+std::atomic<uint32_t> g_kq_head{0}, g_kq_tail{0};
+
+bool menu_key(int vk) {
+    switch (vk) {
+    case VK_UP: case VK_DOWN: case VK_LEFT: case VK_RIGHT: case VK_RETURN: case VK_BACK:
+    case VK_NUMPAD0: case VK_NUMPAD2: case VK_NUMPAD4: case VK_NUMPAD5: case VK_NUMPAD6: case VK_NUMPAD8:
+        return true;
+    default:
+        return false;
+    }
+}
+void kq_push(uint16_t ev) {
+    const uint32_t h = g_kq_head.load(std::memory_order_relaxed);
+    if (h - g_kq_tail.load(std::memory_order_acquire) >= kq_size)
+        return;
+    g_kq[h % kq_size] = ev;
+    g_kq_head.store(h + 1, std::memory_order_release);
+}
+
 DWORD WINAPI key_thread(void *) {
     bool down[256] = {};
     ULONGLONG next_repeat[256] = {};
     for (;;) {
         const bool front = game_in_front();
         const ULONGLONG now = GetTickCount64();
-        for (int vk = 1; vk < 256; ++vk) {
+        for (int w = 0; w < g_nwatched; ++w) {
+            const int vk = g_watched[w];
             const bool d = front && (GetAsyncKeyState(vk) & 0x8000) != 0;
             if (d && !down[vk]) {
                 g_key_presses[vk].fetch_add(1, std::memory_order_relaxed);
+                if (menu_key(vk))
+                    kq_push(static_cast<uint16_t>(vk));
                 next_repeat[vk] = now + 350;
             } else if (d && repeats(vk) && now >= next_repeat[vk]) {
                 // At most a few queued, so a long hold doesn't run on after the key is let go.
                 if (g_key_presses[vk].load(std::memory_order_relaxed) < 2)
                     g_key_presses[vk].fetch_add(1, std::memory_order_relaxed);
+                if (menu_key(vk))
+                    kq_push(static_cast<uint16_t>(vk | kq_repeat));
                 next_repeat[vk] = now + 60;
             }
             down[vk] = d;
@@ -771,11 +872,13 @@ void poll_keys() {
     static bool started = false;
     if (!started) {
         started = true;
+        watch_keys();
         if (HANDLE t = CreateThread(nullptr, 0, key_thread, nullptr, 0, nullptr))
             CloseHandle(t);
     }
     key_state &k = keys();
-    for (int vk = 1; vk < 256; ++vk) {
+    for (int w = 0; w < g_nwatched; ++w) {
+        const int vk = g_watched[w];
         uint16_t n = g_key_presses[vk].load(std::memory_order_relaxed);
         bool took = false;
         while (n > 0 && !(took = g_key_presses[vk].compare_exchange_weak(n, static_cast<uint16_t>(n - 1), std::memory_order_relaxed))) {
@@ -889,6 +992,19 @@ std::vector<std::string> wrap(const std::string &text, size_t width) {
     flush_word();
     if (!line.empty())
         lines.push_back(line);
+    return lines;
+}
+
+// The selected row's description in lines, kept while the text is the same (it was wrapped again every tick).
+const std::vector<std::string> &wrapped(const std::string &text, size_t width) {
+    static std::string last;
+    static size_t last_width = 0;
+    static std::vector<std::string> lines;
+    if (width != last_width || text != last) {
+        lines = wrap(text, width);
+        last = text;
+        last_width = width;
+    }
     return lines;
 }
 
@@ -1048,7 +1164,7 @@ void draw_vmenu(const std::vector<vx::vmenu::item> &items, int page) {
     // Description: a thin black line, then the text on a dark box.
     if (sel < static_cast<int>(items.size()) && !items[sel].desc.empty()) {
         y += 4;
-        const auto lines = wrap(items[sel].desc, 46);
+        const auto &lines = wrapped(items[sel].desc, 46);
         const int n = (std::min)(static_cast<int>(lines.size()), 5);
         ui_rect(x0, y, W, 3, rgba(0, 0, 0, 255));
         ui_rect(x0, y + 3, W, 12 + n * 27.f, rgba(0, 0, 0, 170));
@@ -1132,7 +1248,7 @@ void draw_panel(const std::vector<vx::vmenu::item> &items, int page) {
     if (sel < static_cast<int>(items.size()) && !items[sel].desc.empty()) {
         out += "\nR";
         int n = 0;
-        for (const auto &line : wrap(items[sel].desc, columns)) {
+        for (const auto &line : wrapped(items[sel].desc, columns)) {
             if (++n > 5) break;
             out += "\nP";
             span(out, 0, "t", line);
@@ -1151,8 +1267,13 @@ void hide_menu() {
     }
 }
 
-// The HUD's text (vi_world.hpp's, and the coordinates), at most four times a second.
+// The HUD's text (vi_world.hpp's, and the coordinates), four times a second: gathered only on those ticks (hud_due,
+// set in tick()), not formatted every tick and thrown away.
+uint64_t g_hud_next = 0;
 void hud_flush(uint64_t now) {
+    if (!hud_due())
+        return;
+    g_hud_next = now + 250;
     auto &h = hud();
     using vx::trainer::g_m;
     using vx::trainer::g_me;
@@ -1163,16 +1284,14 @@ void hud_flush(uint64_t now) {
         h.push_back({0.0f, -1.0f, t});
     }
     static bool shown = false;
-    static uint64_t next = 0;
     if (h.empty()) {
         if (shown && g_larp)
             g_larp->hud_hide();
         shown = false;
         return;
     }
-    if (now < next || !g_larp)
+    if (!g_larp)
         return;
-    next = now + 250;
     std::stable_sort(h.begin(), h.end(), [](const hud_text &a, const hud_text &b) { return a.y < b.y; });
     std::string out;
     size_t width = 8;
@@ -1200,6 +1319,131 @@ uint32_t g_last_combo = 0;
 // Opened with the pad's buttons (OpenPadButtons): the pad drives it and the game gets no input, as before.
 bool g_kb_menu = false;
 
+// The open page's rows, kept between ticks: build() makes every row's label, description and action each time, hundreds
+// of rows on the long lists (spawners, props, people), and it ran every tick the menu was open (twice on a page change).
+// Built again: on another page; on left, right or select (the action runs on rows as they are now); every tick for 3
+// ticks after an action (what it changed shows at once); every tick on a page that reads the keyboard while it is built
+// (typing: vmenu::g_build_live); otherwise every 4th tick (status rows and values stay current). Up and down do not
+// rebuild: scrolling a long list costs nothing.
+constexpr int items_every = 4;
+std::vector<vx::vmenu::item> g_items;
+int g_items_page = -1;
+int g_items_age = 0;
+int g_items_fresh = 0;
+bool g_items_live = false;
+
+void build_items(int page) {
+    vx::vmenu::g_build_live = false;
+    g_items = vx::vmenu::build(page);
+    g_items_live = vx::vmenu::g_build_live;
+    g_items_page = page;
+    g_items_age = 0;
+}
+
+// The menu's keys this tick, in order: the keyboard's from the key thread's queue, then the pad's buttons that went down
+// since the last tick (and a held d-pad direction's repeats, as vmenu::read_key times them). Kept until handled: up and
+// down are all handled in the tick they come in; an action or back ends the tick's keys, the rest wait for the next.
+// Repeats are dropped while two keys already wait, so a long hold does not run on after it is let go.
+std::deque<vx::vmenu::key> g_menu_keys;
+
+vx::vmenu::key key_of(int vk) {
+    using namespace vx::vmenu;
+    switch (vk) {
+    case VK_UP: case VK_NUMPAD8: return K_UP;
+    case VK_DOWN: case VK_NUMPAD2: return K_DOWN;
+    case VK_LEFT: case VK_NUMPAD4: return K_LEFT;
+    case VK_RIGHT: case VK_NUMPAD6: return K_RIGHT;
+    case VK_RETURN: case VK_NUMPAD5: return K_SELECT;
+    case VK_BACK: case VK_NUMPAD0: return K_BACK;
+    default: return K_NONE;
+    }
+}
+void menu_key_in(vx::vmenu::key k, bool repeat) {
+    if (k == vx::vmenu::K_NONE || (repeat && g_menu_keys.size() >= 2) || g_menu_keys.size() >= 16)
+        return;
+    g_menu_keys.push_back(k);
+}
+// Takes the keyboard's events; `keep` false: thrown away (the menu is closed: keys played the game).
+void drain_key_queue(bool keep) {
+    const uint32_t h = g_kq_head.load(std::memory_order_acquire);
+    for (uint32_t t = g_kq_tail.load(std::memory_order_relaxed); t != h; ++t) {
+        const uint16_t ev = g_kq[t % kq_size];
+        if (keep)
+            menu_key_in(key_of(ev & 0xFF), (ev & kq_repeat) != 0);
+    }
+    g_kq_tail.store(h, std::memory_order_release);
+}
+// `pad`: the buttons that drive the menu (0 when the controller does not).
+void queue_menu_keys(uint32_t pad) {
+    using namespace vx::vmenu;
+    drain_key_queue(true);
+    const uint32_t down_now = pad & ~g.last_pad;
+    g.last_pad = pad;
+    const struct { uint32_t bit; key k; } buttons[] = {{vx::pad_up, K_UP}, {vx::pad_down, K_DOWN}, {vx::pad_left, K_LEFT},
+                                                       {vx::pad_right, K_RIGHT}, {vx::pad_a, K_SELECT}, {vx::pad_b, K_BACK}};
+    for (const auto &b : buttons)
+        if (down_now & b.bit)
+            menu_key_in(b.k, false);
+    // A held d-pad direction repeats after 250 ms, every 70 ms, every 35 ms once held over a second.
+    static uint32_t held_bit = 0;
+    static DWORD held_since = 0, last_repeat = 0;
+    const DWORD now = GetTickCount();
+    bool any = false;
+    for (int i = 0; i < 4 && !any; ++i) {
+        if (!(pad & buttons[i].bit))
+            continue;
+        any = true;
+        if (held_bit != buttons[i].bit) {
+            held_bit = buttons[i].bit;
+            held_since = last_repeat = now;
+        } else if (now - held_since > 250 && now - last_repeat >= (now - held_since > 1250 ? 35u : 70u)) {
+            last_repeat = now;
+            menu_key_in(buttons[i].k, true);
+        }
+    }
+    if (!any)
+        held_bit = 0;
+}
+
+// Left, right or select on the row under the cursor: the page is built again first and the action runs on the fresh
+// row, the one drawn there (found by its label: rows may have come or gone since it was drawn, a status line, scan
+// results). The same index when its label is still there, else the nearest row with that label, else the same index if
+// the page kept its length (the row only changed its label); otherwise nothing runs and the fresh rows are drawn.
+void act_on_row(int page, vx::vmenu::key k) {
+    using namespace vx::vmenu;
+    int &sel = g.sel[page];
+    const bool had = sel >= 0 && sel < static_cast<int>(g_items.size());
+    if (!had)
+        return; // no row under the cursor
+    const std::string drawn = g_items[static_cast<size_t>(sel)].label;
+    const size_t drawn_rows = g_items.size();
+    build_items(page);
+    const int n = static_cast<int>(g_items.size());
+    int at = -1;
+    if (had && sel < n && g_items[static_cast<size_t>(sel)].label == drawn) {
+        at = sel;
+    } else if (had) {
+        for (int d = 1; d <= sel + n && at < 0; ++d) {
+            if (sel - d >= 0 && sel - d < n && g_items[static_cast<size_t>(sel - d)].label == drawn) at = sel - d;
+            else if (sel + d < n && g_items[static_cast<size_t>(sel + d)].label == drawn) at = sel + d;
+        }
+        if (at < 0 && g_items.size() == drawn_rows && sel < n)
+            at = sel;
+    }
+    if (at < 0) {
+        log("vimenu: the row under the cursor (\"%s\") changed before the press: nothing done", drawn.c_str());
+        if (sel >= n) sel = n > 0 ? n - 1 : 0;
+        return;
+    }
+    sel = at;
+    item &it = g_items[static_cast<size_t>(at)];
+    if (!it.enabled)
+        return;
+    const int dir = k == K_LEFT ? -1 : k == K_RIGHT ? +1 : 0;
+    pressed(it, dir < 0 ? "left" : dir > 0 ? "right" : "select");
+    change(it, dir);
+}
+
 // The add-on's vmenu::frame, with larp in place of ReShade.
 void menu_frame() {
     using namespace vx::vmenu;
@@ -1223,8 +1467,11 @@ void menu_frame() {
         static uint32_t last_pad = 0;
         if (!g.open && g_m.experimental && (pad & vx::pad_b) && !(last_pad & vx::pad_b) && vx::vi::self::g_animal_model)
             vx::vi::self::g_bite.go();
-        // Super jump: the jump button itself (the game never reports the jump; see vi_self.hpp jump_tick).
-        if (!g.open && !g_noclip.on && (((pad & vx::pad_a) && !(last_pad & vx::pad_a)) || g_rt.is_key_pressed(VK_SPACE)))
+        // Super jump: the jump button itself (the game never reports the jump; see vi_self.hpp jump_tick): pad X (A
+        // sprints) also while a keyboard menu is open, since the controller still plays then; Space with the menu closed.
+        vx::vi::self::g_game_input_under_menu = g.open && g_kb_menu;
+        const bool x_pressed = (pad & vx::pad_x) && !(last_pad & vx::pad_x);
+        if (!g_noclip.on && ((x_pressed && (!g.open || g_kb_menu)) || (!g.open && g_rt.is_key_pressed(VK_SPACE))))
             vx::vi::self::jump_pressed();
         last_pad = pad;
     }
@@ -1251,27 +1498,52 @@ void menu_frame() {
     }
     if (g.open) {
         const int page = g.stack.back();
-        std::vector<item> items = build(page);
+        queue_menu_keys(g_kb_menu || !vx::vmenu::g_pad_menu ? 0u : pad);
+        if (page != g_items_page || g_items_live || g_items_fresh > 0 || ++g_items_age >= items_every)
+            build_items(page);
+        if (g_items_fresh > 0)
+            --g_items_fresh;
+        std::vector<item> &items = g_items;
         int &sel = g.sel[page];
         if (sel >= static_cast<int>(items.size()))
             sel = items.empty() ? 0 : static_cast<int>(items.size()) - 1;
-        switch (read_key(&g_rt, g_kb_menu || !vx::vmenu::g_pad_menu ? 0u : pad)) {
-        case K_UP: if (!items.empty()) sel = (sel - 1 + static_cast<int>(items.size())) % static_cast<int>(items.size()); break;
-        case K_DOWN: if (!items.empty()) sel = (sel + 1) % static_cast<int>(items.size()); break;
-        case K_LEFT: if (!items.empty() && items[sel].enabled) { pressed(items[sel], "left"); change(items[sel], -1); } break;
-        case K_RIGHT: if (!items.empty() && items[sel].enabled) { pressed(items[sel], "right"); change(items[sel], +1); } break;
-        case K_SELECT: if (!items.empty() && items[sel].enabled) { pressed(items[sel], "select"); change(items[sel], 0); } break;
-        case K_BACK:
-            if (g.stack.size() > 1) g.stack.pop_back(); else { g.open = false; log("vimenu: menu closed"); }
+        // Up and down move over the rows drawn, every one that came in; left, right and select (on a fresh build,
+        // act_on_row) or back end this tick's keys.
+        bool acts = false;
+        while (!g_menu_keys.empty()) {
+            const key k = g_menu_keys.front();
+            g_menu_keys.pop_front();
+            const int n = static_cast<int>(items.size());
+            if (k == K_UP) { if (n) sel = (sel - 1 + n) % n; continue; }
+            if (k == K_DOWN) { if (n) sel = (sel + 1) % n; continue; }
+            if (k == K_BACK) {
+                if (g.stack.size() > 1) g.stack.pop_back(); else { g.open = false; log("vimenu: menu closed"); }
+                break;
+            }
+            act_on_row(page, k);
+            acts = true;
             break;
-        case K_NONE: break;
         }
+        // What an action changed (labels, rows, results) shows over the next ticks.
+        if (acts)
+            g_items_fresh = 3;
         if (g.open) {
             const int now_page = g.stack.back();
-            draw(now_page == page ? items : build(now_page), now_page);
+            if (now_page != page)
+                build_items(now_page);
+            draw(g_items, now_page);
         } else {
             g_swallow = true;
         }
+    }
+    if (!g.open && g_items_page != -1) {
+        g_items.clear();
+        g_items_page = -1;
+    }
+    // Closed: the keys played the game; none is kept for the menu.
+    if (!g.open) {
+        drain_key_queue(false);
+        g_menu_keys.clear();
     }
     // The controller switch (main menu, Misc Settings) takes effect at once, also while the menu is open.
     if (g.open)
@@ -1305,7 +1577,9 @@ void menu_frame() {
 
 void tick(uint64_t now) {
     ++frame_count();
-    hud().clear();
+    hud_due() = now >= g_hud_next;
+    if (hud_due())
+        hud().clear();
     poll_keys();
     // The add-on's per-frame work (vx_overlay.cpp on_overlay), then the menu.
     vx::trainer::frame();

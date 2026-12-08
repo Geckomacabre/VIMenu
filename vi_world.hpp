@@ -19,6 +19,7 @@
 #include "vmenu.hpp"
 #include "natives_any.hpp"
 #include "vi_world_data.hpp"
+#include "vi_title.hpp"
 
 namespace vx::vi::world {
 
@@ -33,15 +34,8 @@ inline void wlog(const std::string &s) { if (g_log) g_log(("vimenu: " + s).c_str
 
 // ---------------------------------------------------------------- natives
 
-// By name from natives.hpp, then natives_more.hpp (cached).
-inline const nat::native *N(const char *name) {
-    static std::map<std::string, const nat::native *> cache;
-    auto it = cache.find(name);
-    if (it != cache.end()) return it->second;
-    const nat::native *n = nat::find_any(name);
-    cache[name] = n;
-    return n;
-}
+// By name from natives.hpp, then natives_more.hpp (nat::find_any keeps an index of both).
+inline const nat::native *N(const char *name) { return nat::find_any(name); }
 inline bool derived(const nat::native *n) { return n && n->source && std::strcmp(n->source, "derived") == 0; }
 // Usable now: known, and (when its slot count is only derived) Experimental on.
 inline bool usable(const nat::native *n) { return n && (!derived(n) || g_m.experimental); }
@@ -398,8 +392,11 @@ struct clock_state {
     int hour = -1, minute = -1;
     uint32_t next = 0;
     void tick() {
-        if (h.step(N("GET_CLOCK_HOURS"), {}, 1000)) hour = static_cast<int32_t>(h.r[0]);
-        if (m.step(N("GET_CLOCK_MINUTES"), {}, 1000)) minute = static_cast<int32_t>(m.r[0]);
+        // Read while something shows the clock (the HUD's clock or forecast, the menu's World page): 2 reads a second
+        // saved while the menu is closed with no clock on screen.
+        const bool shown = S.clock || S.forecast || vm::g.open;
+        if (h.step(N("GET_CLOCK_HOURS"), {}, 1000, shown)) hour = static_cast<int32_t>(h.r[0]);
+        if (m.step(N("GET_CLOCK_MINUTES"), {}, 1000, shown)) minute = static_cast<int32_t>(m.r[0]);
         if (next_weather.step(N("_GET_NEXT_WEATHER_TYPE_HASH_NAME"), {}, 3000, S.forecast != 0))
             next = static_cast<uint32_t>(next_weather.r[0]);
     }
@@ -503,6 +500,102 @@ inline void world_tick() {
         W.bullet_on = want_bullet;
         call("SET_TIME_SCALE", args().f(want_bullet ? S.bullet_scale : g_m.time_scale));
     }
+}
+
+// ---------------------------------------------------------------- Snow On The Ground
+
+// Ported from Kerosene (github.com/ACDevkit/Kerosene, MIT; src/weather.cpp kSnowReaderRva / snowOk / setSnowLevel,
+// research/weather/NOTES.md "Snow"). The game's snow level (GET_SNOW_LEVEL; read by about 20 systems: snow on cars,
+// specks on the ground, a shader value) is worked out every frame in FUN_141f6d020 as
+//   override (float at image+0xAB46408) >= 0 ? override : the blend of the previous and next weather's Snow value.
+// The game sets the override to -0.01 (0xBC23D70A) once, in FUN_1415ddcb0, and nothing else writes it; no native sets
+// it (VISE's MISC::SET_SNOW, 0x670513015E5CCC78, calls FUN_143e95850, which writes a hashed table elsewhere). Snow On The
+// Ground writes the override after checking the reader's first 12 bytes (sub rsp,28h; vmovss xmm0,[rip+08BD93DCh]:
+// 0x1F6D02C + 0x08BD93DC = 0xAB46408), and when switched off puts back the value it found. Only weather.xml's HAIL has
+// Snow in its data, and the game remaps HAIL to AM_HAIL, which does not exist: hail does nothing in this build (our
+// weather lists do not offer it). No falling flakes: Kerosene draws those with the hail timecycle module, not ported.
+constexpr uint32_t snow_reader_rva = 0x01F6D020u;
+constexpr uint32_t snow_override_rva = 0x0AB46408u;
+inline constexpr uint8_t snow_reader[12] = {0x48, 0x83, 0xEC, 0x28, 0xC5, 0xFA, 0x10, 0x05, 0xDC, 0x93, 0xBD, 0x08};
+struct snow_state {
+    bool on = false;
+    float amount = 0.8f;    // Kerosene's levels: Flurries 0.4, Light 0.6, Medium 0.8, Heavy 1.0
+    bool have_original = false;
+    float original = -0.01f; // the value found before the first write, put back when off
+    float wrote = 0.0f;
+    DWORD check_at = 0;     // while on: every 2 s, put it back if the game reset it (a new session runs FUN_1415ddcb0)
+    int put_back = 0;
+    int level_slot = -1;    // GET_SNOW_LEVEL a second after a change: what the game made of it
+    DWORD level_at = 0;
+    std::string note;
+};
+inline snow_state g_snow;
+
+// The override's address, or 0 with the reason in `why`.
+inline uint64_t snow_address(const char **why) {
+    const uint64_t b = title::base(why);
+    if (!b) return 0;
+    if (!title::code_is(b, snow_reader_rva, snow_reader, sizeof(snow_reader))) {
+        *why = "the game's snow code (image+0x1F6D020) is not the bytes 1.0.2.1 has there";
+        return 0;
+    }
+    if (!title::pages_ok(b + snow_override_rva, 4, true)) { *why = "the snow value (image+0xAB46408) is not writable"; return 0; }
+    return b + snow_override_rva;
+}
+inline std::string fmt_f(float f) { char b[32]; sprintf_s(b, "%.2f", f); return b; }
+inline void snow_say(const std::string &s) { g_snow.note = s; wlog("snow: " + s); }
+// Writes `v` (checked first), reads it back, logs both; false if refused or the read-back differs.
+inline bool snow_write(float v, const char *what) {
+    const char *why = nullptr;
+    const uint64_t a = snow_address(&why);
+    if (!a) { snow_say(std::string("not written (") + what + "): " + why + "."); return false; }
+    float before = 0.0f, after = 0.0f;
+    if (!title::peek(a, &before, 4)) { snow_say(std::string("not written (") + what + "): the snow value cannot be read."); return false; }
+    if (!g_snow.have_original) { g_snow.original = before; g_snow.have_original = true; }
+    const bool ok = title::poke(a, &v, 4) && title::peek(a, &after, 4) && after == v;
+    char b[200];
+    sprintf_s(b, "%s: override at image+0xAB46408 %.2f -> %.2f, read back %.2f%s", what, before, v, after,
+              ok ? "" : " (NOT what was written)");
+    snow_say(b);
+    g_snow.wrote = v;
+    g_snow.level_at = GetTickCount() + 1000;
+    return ok;
+}
+inline void snow_set(bool on) {
+    if (on) {
+        if (!snow_write(g_snow.amount, "on")) { g_snow.on = false; return; }
+        g_snow.on = true;
+        g_snow.check_at = GetTickCount() + 2000;
+    } else {
+        g_snow.on = false;
+        if (g_snow.have_original) snow_write(g_snow.original, "off, the game's value back");
+        g_snow.have_original = false;
+    }
+}
+inline void snow_tick() {
+    // What the game made of it: GET_SNOW_LEVEL (the level it worked out this frame) a second after each change.
+    if (g_snow.level_slot < 0 && g_snow.level_at && GetTickCount() >= g_snow.level_at) {
+        g_snow.level_slot = post("GET_SNOW_LEVEL", args());
+        if (g_snow.level_slot < 0 && !usable("GET_SNOW_LEVEL")) g_snow.level_at = 0;
+    }
+    if (g_snow.level_slot >= 0 && finished(g_snow.level_slot)) {
+        const bool done = g_ch.state(g_snow.level_slot) == tr::DONE;
+        float lv = 0.0f;
+        const uint32_t u = static_cast<uint32_t>(g_ch.rets(g_snow.level_slot)[0]);
+        std::memcpy(&lv, &u, 4);
+        g_ch.free(g_snow.level_slot);
+        g_snow.level_slot = -1;
+        g_snow.level_at = 0;
+        wlog(done ? "snow: the game's snow level (GET_SNOW_LEVEL) is now " + fmt_f(lv) + " (override " + fmt_f(g_snow.wrote) + ")"
+                  : std::string("snow: GET_SNOW_LEVEL was not answered by the host"));
+    }
+    if (!g_snow.on || GetTickCount() < g_snow.check_at) return;
+    g_snow.check_at = GetTickCount() + 2000;
+    const char *why = nullptr;
+    const uint64_t a = snow_address(&why);
+    float now = 0.0f;
+    if (!a || !title::peek(a, &now, 4)) { g_snow.on = false; snow_say(std::string("off: ") + (why ? why : "the snow value cannot be read")); return; }
+    if (now != g_snow.amount && ++g_snow.put_back <= 20) snow_write(g_snow.amount, "put back (the game reset it)");
 }
 
 // ---------------------------------------------------------------- nearby entities
@@ -1329,6 +1422,7 @@ inline void tick() {
     g_jobs.tick();
     g_clock.tick();
     world_tick();
+    snow_tick();
     g_scan.tick();
     chaos_tick();
     g_props.tick();
@@ -1337,7 +1431,12 @@ inline void tick() {
     g_aim_lock.tick();
     g_cam.tick();
     g_dev.tick();
+#ifdef VX_ASI
+    // vimenu.asi sends the HUD four times a second: its text is made only on those ticks.
+    if (vx_asi::hud_due()) draw_hud();
+#else
     draw_hud();
+#endif
     const DWORD now = GetTickCount();
     if (S.autosave && now >= g_save_check) {
         g_save_check = now + 2000;
@@ -1380,7 +1479,7 @@ inline const char *cat_name_at(int c, int i) { return c < 0 ? object_models[i].n
 inline std::string short_name(const char *n) { return std::strncmp(n, "prop_am_", 8) == 0 ? std::string(n + 8) : std::string(n); }
 
 // Weather & Time (vMenu "World Related Options").
-inline void page_world(std::vector<vm::item> &v, bool p, bool) {
+inline void page_world(std::vector<vm::item> &v, bool p, bool x) {
     {
         const char *w = W.weather ? weather_types[W.weather - 1].label : "Dynamic";
         std::string st = std::string(w) + " \xC2\xB7 " + g_clock.text() + (g_m.clock_paused ? " (frozen)" : "");
@@ -1393,6 +1492,16 @@ inline void page_world(std::vector<vm::item> &v, bool p, bool) {
         if (W.weather == 0) dynamic_weather();
         else set_weather(weather_types[W.weather - 1].hash);
     }));
+    // Snow (ported from Kerosene, MIT): the game's snow level override, written straight into the game (vi_world snow_*).
+    v.push_back(vm::check("Snow On The Ground", xnote("Snow on cars and specks of snow on the ground: sets the game's own snow "
+                          "level (no weather here snows by itself; the game's HAIL weather, the only one with snow, is broken: it "
+                          "remaps to AM_HAIL, which does not exist). No falling flakes. Off puts the game's value back. Logged with a "
+                          "read-back. Game build 1.0.2.1 under larp only."), &g_snow.on, [] { snow_set(g_snow.on); }, p && x));
+    v.push_back(vm::fslider("Snow Amount", "How much snow: 0.4 flurries, 0.6 light, 0.8 medium, 1.0 heavy. Applied at once while Snow On "
+                            "The Ground is on.", &g_snow.amount, 0.1f, 1.0f, 0.1f, [] {
+        if (g_snow.on) snow_write(g_snow.amount, "amount");
+    }));
+    if (!g_snow.note.empty()) v.push_back(info("Snow: " + g_snow.note, "The last snow change (also in the log)."));
     v.push_back(vm::islider("Set Time", "Moves the clock to this hour. The clock carries on from there, unless you have frozen it.",
                             &W.set_hour, 0, 23, 1, [] { set_clock(W.set_hour, 0); }));
     std::vector<std::string> pl;
@@ -1434,10 +1543,10 @@ inline void page_world(std::vector<vm::item> &v, bool p, bool) {
 }
 
 inline void page_world_more(std::vector<vm::item> &v, bool p, bool x) {
-    v.push_back(vm::check("Time-lapse", "Winds the clock forward fast (Follow PC Clock goes off).", &W.lapse, [] {
+    v.push_back(vm::check("Time-Lapse", "Winds the clock forward fast (Follow PC Clock goes off).", &W.lapse, [] {
         if (W.lapse && S.pc_clock) { S.pc_clock = false; wlog("follow PC clock off (Time-lapse on)"); }
     }, p));
-    v.push_back(vm::islider("Time-lapse Speed (game minutes per second)", "", &S.lapse_speed, 1, 120, 1));
+    v.push_back(vm::islider("Time-Lapse Speed (Game Min/s)", "", &S.lapse_speed, 1, 120, 1));
     v.push_back(vm::button("Hour +1", "", [] { call("ADD_TO_CLOCK_TIME", args().i(1).i(0).i(0)); }, p));
     v.push_back(vm::button("Hour -1", "", [] { call("ADD_TO_CLOCK_TIME", args().i(23).i(0).i(0)); }, p));
     v.push_back(vm::list("Game Speed", "Slow motion for everything.", &W.speed, {"100%", "75%", "50%", "25%", "10%"},

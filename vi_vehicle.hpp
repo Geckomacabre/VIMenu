@@ -72,14 +72,8 @@ enum page : int {
 
 // ---------------------------------------------------------------- natives through the channel
 
-inline const nat::native *nat_of(const char *name) {
-    static std::map<std::string, const nat::native *> cache;
-    auto it = cache.find(name);
-    if (it != cache.end()) return it->second;
-    const nat::native *n = nat::find_any(name);
-    cache[name] = n;
-    return n;
-}
+// nat::find_any keeps its own index (a std::string made per lookup for a map here cost more than the lookup).
+inline const nat::native *nat_of(const char *name) { return nat::find_any(name); }
 inline bool derived(const nat::native *n) { return n && n->source && std::strcmp(n->source, "derived") == 0; }
 inline bool exp_on() { return tn::g_m.experimental; }
 // Whether a native can be called now (known, and Experimental on for derived ones).
@@ -207,6 +201,7 @@ struct typer {
     int frame = -100;
     bool down[256] = {};
     void poll() {
+        vm::g_build_live = true; // edges are seen only on consecutive frames: the page is built every tick
         const int f = ImGui::GetFrameCount();
         if (f == frame) return;
         const bool fresh = f != frame + 1;
@@ -350,17 +345,43 @@ inline void record_look(ent v, uint32_t hash, bool add) {
 // (0xA59181FFDB0364A6.ysc.cs:72000-72020, 0x224CF31C94E0534D.ysc.cs:967-974, 0x6F5A59B0B9E4FBBE.ysc.cs:33140 remove then
 // 33347 add; 109 add sites in 26 scripts). The menu used to ask 0x2A3EF9B7C56C783A first and add only on a true answer:
 // the scripts call that once (shared.ysc.cs:2262475, a wrapper nothing calls), and in game the add never ran. Now the
-// add goes straight out and both reads are only logged ("vimenu: vehicle look: ..."). The slot layout (2 vehicle slots,
-// the hash in one) is the scripts', so these run without Experimental. Whether the game keeps a recipe per calling
-// script (like SET_ENTITY_INVINCIBLE, asi/vimenu_asi.cpp owner_ledger) is not known.
+// add goes straight out. The slot layout (2 vehicle slots, the hash in one) is the scripts', so these run without
+// Experimental.
+//
+// What the add does (b99f876b disassembly): 0x4A7E390 -> 0x4ABE000(ref16, u32 hash): the vehicle's look component
+// ([object+0x9C] through 0x4E68150), then 0x3D1E490 looks the hash up in the recipe registry (global 0xAB83EB8, sorted
+// u32 hashes at record+0x20; returns silently when it is not there or record+0x19 != 1) and 0x3D1E560 only QUEUES it on
+// the component's pending-add list (+0x288; a pending remove at +0x290 is cancelled instead). Nothing on that path reads
+// the calling script, so a plugin's add is not per-script like SET_ENTITY_INVINCIBLE. The hash form is right: the
+// recipe code compares joaat of recipe names as immediates, POPULATION_CONTROL_NO_CARGO_LOAD / _NO_PROPSET_LIMITER /
+// _NO_PROPS (0x280D3A72, 0x7D8583AD, 0x7FA2A4A9 at 0x38114F2-0x3811503) and GLOBAL_AMBIENT_STYLING_MILITARY (0x453EBC).
+// The old read-backs proved nothing: 0x49332DB0E89E355E reads another table (global 0x93F35B8, a bit index into
+// component+0x3D0), and it was asked in the same tick as the add, before the queue ran. 0x2A3EF9B7C56C783A answers
+// whether the recipe is in the vehicle model's own list of recipes (0x3817CB0: the record for component+0x2E0, its
+// list at +0x28 plus inherited ones, 0x32EC820); it was 0 for every paint and neon on a Dominatorclassic, whose recipe
+// combinations in the game's data (common/00449000.xml) hold only its styling packs, no paint. The read-back now is the
+// scripts' own: the recipe's category (0xAC7E989CA0303B7A, -1 when the game does not know the recipe; 0x3817BC0 searches
+// the add's registry 0xAB83EB8) and, polled up to 4 s, the recipe the vehicle HAS in that category
+// (0x5F92584040AFFA8B, reading the applied list at component+0x308: 0x1244DC0), as shared.ysc.cs:932294-932382
+// does before it swaps a recipe.
 inline constexpr nat::native add_recipe = {"_ADD_VEHICLE_RECIPE", 0xF8D9720AB9633C40ull, 0x04A7E390u, 3, 0, "0xA59181FFDB0364A6.ysc.cs:72000"};
 inline constexpr nat::native remove_recipe = {"_REMOVE_VEHICLE_RECIPE", 0xBAF45734DD937C4Eull, 0x04A8CF40u, 3, 0, "0x6F5A59B0B9E4FBBE.ysc.cs:33140"};
-inline constexpr nat::native recipe_bit = {"_IS_VEHICLE_RECIPE_BIT_SET", 0x49332DB0E89E355Eull, 0x04A86BE0u, 3, 1, "shared.ysc.cs:5225620"};
 inline constexpr nat::native recipe_avail = {"_IS_RECIPE_AVAILABLE_FOR_VEHICLE", 0x2A3EF9B7C56C783Aull, 0x04A89070u, 3, 1, "shared.ysc.cs:2262475"};
+// (recipe hash) -> its category, -1 when the registry has no such recipe (0x4AAADF0).
+inline constexpr nat::native recipe_category = {"_GET_VEHICLE_RECIPE_CATEGORY", 0xAC7E989CA0303B7Aull, 0x04A86C40u, 1, 1, "shared.ysc.cs:932294"};
+// (vehicle, category) -> the recipe the vehicle has in it, 0 none, -1 no vehicle (0x4AB35E0).
+inline constexpr nat::native recipe_in_category = {"_GET_VEHICLE_RECIPE_IN_CATEGORY", 0x5F92584040AFFA8Bull, 0x04A82780u, 3, 1, "0x6F5A59B0B9E4FBBE.ysc.cs:33123"};
 // 0x2D3301DFFC5A2B99 (name inferred-medium) sits between STOP_PLAYBACK_RECORDED_VEHICLE and TASK_*; the scripts mostly
 // call it beside the alarm natives (0x6823303D69F9EE39.ysc.cs:241131 after IS_VEHICLE_ALARM_ACTIVATED,
 // 0x03A7BC8409368B54.ysc.cs:137917 with SET_VEHICLE_ALARM(v, 0)), so it may not be about neons at all. Low confidence.
 inline constexpr nat::native neon_suppress = {"SUPPRESS_NEONS_ON_VEHICLE", 0x2D3301DFFC5A2B99ull, 0x04A959E0u, 3, 0, "0x6823303D69F9EE39.ysc.cs:241131"};
+
+// The one RGB setter in the vehicle block: 0xF572D40E6E37C972(entity, r, g, b), handler 0x4A90010 -> 0x4AA19C0. It
+// resolves the entity (0xD35050, as the recipe natives), takes component 0x15 of [object+0x28] (0x4F56F90), refuses any
+// channel above 255, stores the colour as floats at +0x154/+0x158/+0x15C and marks the component dirty (0x50B6BD0).
+// Called once in the scripts, on a script vehicle with (216, 136, 191) (0x1CA791F7440E8144.ysc.cs:53100). Which part
+// of the vehicle the colour goes to is not known (body, a light, the neons), and nothing reads it back: Experimental.
+inline constexpr nat::native rgb_tint = {"_SET_ENTITY_MATERIAL_TINT", 0xF572D40E6E37C972ull, 0x04A90010u, 5, 0, "0x1CA791F7440E8144.ysc.cs:53100"};
 
 // The log (set by asi/vimenu_asi.cpp): one line per styling action, what was called and what was read back.
 inline void (*g_log)(const char *) = nullptr;
@@ -381,7 +402,125 @@ inline void queue_look(ent v, uint32_t hash, bool add) {
     if (!v.ok() || !hash) return;
     g_look_q.push_back({v, hash, add});
 }
+inline std::string hex32(uint32_t h) {
+    char b[16];
+    sprintf_s(b, "%08X", h);
+    return b;
+}
+inline constexpr uint32_t no_recipe = 0xFFFFFFFFu; // the natives' -1 (low 32 bits)
+
+// The delayed half of a look's read-back: what the vehicle has in the recipe's category once the game's queue ran
+// (what runs that queue is not known): read every 0.5 s from 0.5 s after the call until it matches or 4 s have gone.
+// A newer look on the same vehicle and category makes the older check moot (it would read the newer one).
+struct look_check { look_req q; std::string did; bool cat_ok; uint32_t cat; int avail; DWORD due; uint32_t seq; DWORD start; };
+inline std::deque<look_check> g_checks;
+inline std::map<std::pair<std::pair<uint64_t, uint64_t>, uint32_t>, uint32_t> g_cat_seq; // (vehicle, category) -> last look
+inline uint32_t g_look_seq = 0;
+inline bool g_check_busy = false;
+inline constexpr DWORD look_poll_ms = 500, look_give_up_ms = 4000;
+
+inline void checks_tick() {
+    if (g_checks.empty() || g_check_busy || GetTickCount() < g_checks.front().due) return;
+    const look_check k = g_checks.front();
+    g_checks.pop_front();
+    std::string head = k.did + "; read back: category " + (!k.cat_ok ? std::string("?") : k.cat == no_recipe ? std::string("-1") : hex32(k.cat)) +
+                       ", fits this model (0x2A3EF9B7C56C783A) " + (k.avail < 0 ? std::string("?") : std::to_string(k.avail));
+    if (!k.cat_ok) {
+        vlog(head + " (the category read failed: no in-category read)");
+        return;
+    }
+    if (k.cat == no_recipe) {
+        vlog(head + ": NOT TAKEN, the game has no recipe with this hash (not loaded, or not its name)");
+        return;
+    }
+    if (g_cat_seq[{{k.q.v.a, k.q.v.b}, k.cat}] != k.seq) {
+        vlog(head + "; in-category read skipped: a newer look in that category followed");
+        return;
+    }
+    g_check_busy = true;
+    ask_n(&recipe_in_category, {k.q.v.a, k.q.v.b, k.cat}, [k, head](bool ok, const uint64_t *r) {
+        g_check_busy = false;
+        const DWORD t = GetTickCount();
+        const std::string after = "; in category after " + std::to_string(t - k.start) + " ms: ";
+        if (!ok) { vlog(head + after + "? (the read failed)"); return; }
+        const uint32_t now = static_cast<uint32_t>(r[0]);
+        const bool took = now != no_recipe && (k.q.add ? now == k.q.hash : now != k.q.hash);
+        if (!took && now != no_recipe && t - k.start < look_give_up_ms) {
+            look_check again = k;
+            again.due = t + look_poll_ms;
+            g_checks.push_front(again);
+            return;
+        }
+        std::string has = now == no_recipe ? std::string("-1 (no vehicle)") : now == 0 ? std::string("none") : recipe_text(now);
+        std::string verdict;
+        if (now == no_recipe) verdict = "? (the vehicle is gone)";
+        else if (k.q.add) verdict = took ? "TOOK: the vehicle has it" : "NOT TAKEN: not on the vehicle after " + std::to_string(t - k.start) + " ms";
+        else verdict = took ? "TOOK: taken off" : "NOT TAKEN: still on";
+        if (k.q.add && !took && k.avail == 0) verdict += " (this model does not offer the recipe)";
+        vlog(head + after + has + ": " + verdict);
+        if (k.q.add) note(took ? "The look is on." : "This vehicle did not take that look (see the log).");
+    });
+}
+
+// "Which Looks Fit": asks 0x2A3EF9B7C56C783A for every look of this menu on the current vehicle, then logs what the
+// vehicle has in each look group's category now. One ask at a time.
+struct look_scan { ent v; size_t i = 0; std::vector<std::string> fit; size_t g = 0; bool on = false; std::string has; };
+inline look_scan g_scan;
+inline bool g_scan_busy = false;
+inline void start_look_scan(ent v) {
+    if (!v.ok() || recipe_count() == 0) return;
+    g_scan = look_scan{};
+    g_scan.v = v;
+    g_scan.on = true;
+    note("Checking this vehicle's looks...");
+}
+inline void scan_tick() {
+    if (!g_scan.on || g_scan_busy) return;
+    const ent v = g_scan.v;
+    if (g_scan.i < static_cast<size_t>(recipe_count())) {
+        const size_t i = g_scan.i++;
+        g_scan_busy = true;
+        ask_n(&recipe_avail, {v.a, v.b, recipe_hashes()[i]}, [i](bool ok, const uint64_t *r) {
+            g_scan_busy = false;
+            if (ok && (r[0] & 0xFF)) g_scan.fit.push_back(std::string(data::recipes[i].group) + ": " + data::recipes[i].name);
+        });
+        return;
+    }
+    constexpr size_t groups = sizeof(data::recipe_groups) / sizeof(data::recipe_groups[0]);
+    if (VI_HAVE_VEHICLE_DATA && g_scan.g < groups) {
+        const char *group = data::recipe_groups[g_scan.g++];
+        const std::vector<int> ids = recipes_in(group);
+        if (ids.empty()) return;
+        const uint32_t first = recipe_hashes()[static_cast<size_t>(ids[0])];
+        g_scan_busy = true;
+        ask_n(&recipe_category, {first}, [v, group](bool ok, const uint64_t *r) {
+            const uint32_t cat = ok ? static_cast<uint32_t>(r[0]) : no_recipe;
+            if (cat == no_recipe) {
+                g_scan.has += std::string(g_scan.has.empty() ? "" : ", ") + group + (ok ? " -1 (recipe unknown to the game)" : " ? (read failed)");
+                g_scan_busy = false;
+                return;
+            }
+            ask_n(&recipe_in_category, {v.a, v.b, cat}, [group, cat](bool ok2, const uint64_t *r2) {
+                g_scan_busy = false;
+                const uint32_t now = ok2 ? static_cast<uint32_t>(r2[0]) : no_recipe;
+                g_scan.has += std::string(g_scan.has.empty() ? "" : ", ") + group + " [" + hex32(cat) + "] " +
+                              (now == no_recipe ? std::string("?") : now == 0 ? std::string("none") : recipe_text(now));
+            });
+        });
+        return;
+    }
+    g_scan.on = false;
+    std::string fit;
+    for (const auto &f : g_scan.fit) fit += (fit.empty() ? "" : ", ") + f;
+    vlog("Which Looks Fit: " + std::to_string(g_scan.fit.size()) + " of " + std::to_string(recipe_count()) +
+         " offered by this model (0x2A3EF9B7C56C783A)" + (fit.empty() ? std::string("") : ": " + fit) +
+         "; the vehicle has now (0x5F92584040AFFA8B by category): " + (g_scan.has.empty() ? std::string("-") : g_scan.has));
+    note(std::to_string(g_scan.fit.size()) + " of " + std::to_string(recipe_count()) + " looks fit this vehicle (see the log).");
+}
+
 inline void looks_tick() {
+    checks_tick();
+    scan_tick();
     if (g_look_q.empty() || g_look_busy || GetTickCount() < g_look_next) return;
     const look_req q = g_look_q.front();
     g_look_q.pop_front();
@@ -406,13 +545,15 @@ inline void looks_tick() {
         did += "_ADD_VEHICLE_RECIPE(vehicle, " + recipe_text(q.hash) + ")";
     }
     g_look_busy = true;
-    ask_n(&recipe_bit, {q.v.a, q.v.b, q.hash}, [q, did](bool ok, const uint64_t *r) {
-        const int bit = ok ? static_cast<int>(r[0] & 0xFF) : -1;
-        ask_n(&recipe_avail, {q.v.a, q.v.b, q.hash}, [did, bit](bool ok2, const uint64_t *r2) {
+    const uint32_t seq = ++g_look_seq;
+    ask_n(&recipe_category, {q.hash}, [q, did, seq](bool ok, const uint64_t *r) {
+        const uint32_t cat = ok ? static_cast<uint32_t>(r[0]) : no_recipe;
+        if (ok && cat != no_recipe) g_cat_seq[{{q.v.a, q.v.b}, cat}] = seq;
+        ask_n(&recipe_avail, {q.v.a, q.v.b, q.hash}, [q, did, seq, ok, cat](bool ok2, const uint64_t *r2) {
             g_look_busy = false;
             const int av = ok2 ? static_cast<int>(r2[0] & 0xFF) : -1;
-            vlog(did + "; read back: 0x49332DB0E89E355E " + (bit < 0 ? std::string("?") : std::to_string(bit)) +
-                 ", 0x2A3EF9B7C56C783A " + (av < 0 ? std::string("?") : std::to_string(av)));
+            const DWORD t = GetTickCount();
+            g_checks.push_back({q, did, ok, cat, av, t + look_poll_ms, seq, t});
         });
     });
 }
@@ -906,6 +1047,7 @@ struct options {
     int primary = 0, secondary = 0, premix = 0, styling = 0, ambient = 0, tint = 0, neon = 0;
     bool rainbow = false, rainbow_neon = false;
     float rainbow_secs = 3.0f;
+    int tint_r = 216, tint_g = 136, tint_b = 191;
     bool neon_on = false, fullbeam = false, interior = false;
     int lights = 0;
     bool bp_tyres = false, drift_tyres = false;
@@ -1222,12 +1364,9 @@ inline void page_vopt(std::vector<item> &v, bool p, bool x) {
                            "Seats somebody else is in are skipped.", [] { g_seat.start(); }, c));
     v.push_back(vm::sub("Modifications", "The game's styling packs and window tint for this vehicle.", P_MODS));
     v.push_back(vm::sub("Colours", "Paint this vehicle with the game's paint recipes.", P_COLOURS));
-    v.push_back(vm::sub("Liveries", "Not in this game: GTA VI has no livery setter.", P_LIVERIES));
-    v.push_back(vm::sub("Extras", "Not in this game: GTA VI has no vehicle extras setter.", P_EXTRAS));
     v.push_back(vm::sub("Neon Lights", "Neon colour, and the neons on or off.", P_NEON));
     v.push_back(vm::sub("Headlights", "Lights mode, full beam, interior light.", P_LIGHTS));
     v.push_back(vm::sub("Wheels & Tyres", "Bulletproof tyres and drift tyres.", P_WHEELS));
-    v.push_back(vm::sub("Licence Plate", "Not in this game: GTA VI has no plate text or style setter.", P_PLATE));
     v.push_back(vm::sub("Doors", "Open, close and remove this vehicle's doors.", P_DOORS));
     v.push_back(vm::sub("Windows", "Roll the windows up and down, or smash them.", P_WINDOWS));
     std::vector<std::string> dirt = {"Spotless"};
@@ -1247,6 +1386,11 @@ inline void page_vopt(std::vector<item> &v, bool p, bool x) {
     v.push_back(vm::sub("Damage", "Wreck the engine, nurse it back, and burst or fix the tyres.", P_DAMAGE));
     v.push_back(vm::check("Delete Removed Doors", "When on, a door you rip off with Remove Door vanishes instead of being left lying in the road.",
                           &o.delete_doors));
+    // The pages that could never do anything (Liveries, Extras, Licence Plate, and the rims row of Wheels & Tyres), as one
+    // line at the end; their pages stay registered (not_in_game) but are not linked.
+    v.push_back(vm::button("Not In VI: Liveries, Extras, Plates, Rims", "GTA VI has no way for scripts to change a vehicle's "
+                           "livery, extras, plate text or style, rims, wheel type or tyre smoke. The game's looks are recipes: see "
+                           "Colours, Modifications and Neon Lights.", {}, false));
 }
 
 // A god mode part switched off while god mode is on: take everything back off, the rest is put on again at once.
@@ -1416,6 +1560,21 @@ inline void page_colours(std::vector<item> &v, bool p, bool x) {
     recipe_list(v, "Primary Colour", "The main body colour.", "Primary Paint", &o.primary);
     recipe_list(v, "Secondary Colour", "The second body colour.", "Secondary Paint", &o.secondary);
     recipe_list(v, "Premix Colour", "The game's ready-mixed paints.", "Premix Paint", &o.premix);
+    v.push_back(vm::islider("Custom Colour Red", "0-255, for Apply Custom Colour.", &o.tint_r, 0, 255, 8));
+    v.push_back(vm::islider("Custom Colour Green", "0-255, for Apply Custom Colour.", &o.tint_g, 0, 255, 8));
+    v.push_back(vm::islider("Custom Colour Blue", "0-255, for Apply Custom Colour.", &o.tint_b, 0, 255, 8));
+    v.push_back(vm::button("Apply Custom Colour", std::string("The game's one RGB colour setter for a vehicle (0xF572D40E6E37C972); which part it colours is not known.") + vm::exp_note, [] {
+        const ent c = car();
+        if (!c.ok()) return;
+        const auto ch = [](int x) { return static_cast<uint64_t>(std::clamp(x, 0, 255)); };
+        const bool sent = fire_n(&rgb_tint, {c.a, c.b, ch(o.tint_r), ch(o.tint_g), ch(o.tint_b)}, true);
+        vlog("0xF572D40E6E37C972(vehicle, " + std::to_string(o.tint_r) + ", " + std::to_string(o.tint_g) + ", " + std::to_string(o.tint_b) + ")" +
+             (sent ? "; no read-back native exists: look at the vehicle" : ": not sent (Experimental is off)"));
+        note(sent ? "Custom colour sent: look at the vehicle." : "Turn Experimental on in Misc Settings first.");
+    }, in_car() && exp_on()));
+    if (recipe_count() > 0)
+        v.push_back(vm::button("Which Looks Fit", "Asks the game which of this menu's looks (paint, neon, tint, styling) this vehicle's model offers, and what it has on now; the answer goes to the log.",
+                               [] { start_look_scan(car()); }, in_car() && !g_scan.on));
     (void)x;
     v.push_back(vm::check("Rainbow Paint", "Cycles the primary colours.", &o.rainbow, [] {
         vlog(std::string("Rainbow Paint ") + (o.rainbow ? "on: a primary paint recipe added every few seconds" : "off"));
@@ -1499,7 +1658,6 @@ inline void page_wheels(std::vector<item> &v, bool p, bool x) {
     }, c && !o.god));
     v.push_back(vm::check("Drift Tyres", std::string("Low grip tyres that make the back end step out (grip from Handling, Drift Grip).") + vm::exp_note,
                           &o.drift_tyres, {}, c && x));
-    v.push_back(vm::button("Rims, Wheel Type, Tyre Smoke: Not In This Game", "GTA VI has no wheel, rim or tyre smoke setter for scripts.", {}, false));
 }
 
 inline bool g_lock_cur = false;

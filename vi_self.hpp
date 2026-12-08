@@ -172,6 +172,7 @@ inline diag_read rd_dead(const uint64_t e[2]) { return {"dead", find("IS_ENTITY_
 // _IS_ENTITY_FROZEN reads the entity's byte +0x36 bit 1 (0x20842F0); whether a ped's freeze set drives it is unproven.
 inline diag_read rd_frozen(const uint64_t e[2]) { return {"entity frozen flag", find("_IS_ENTITY_FROZEN"), {e[0], e[1]}, 'b'}; }
 inline diag_read rd_in_air(const uint64_t e[2]) { return {"in air", find("IS_ENTITY_IN_AIR"), {e[0], e[1]}, 'b'}; }
+// GET_ENTITY_VELOCITY's third cell -1 is the whole entity: its helper (b99f876b 0xA9D5A0) tests `cmp edi, -1` for it.
 inline diag_read rd_velocity(const uint64_t e[2]) { return {"velocity", find("GET_ENTITY_VELOCITY"), {e[0], e[1], static_cast<uint64_t>(-1)}, 'v'}; }
 inline diag_read rd_thread() { return {"script thread", find("GET_ID_OF_THIS_THREAD"), {}, 'i'}; }
 inline void diag_tick() {
@@ -231,7 +232,12 @@ inline vec fwd_of(float heading) {
 // it, then finalize and apply as any look. The slot is joaat of the garment noun ("hats", "jackets", ...).
 inline constexpr nat::native look_remove_slot = {"_REMOVE_LOOK_SLOT (0xE046A2B252AF148F)", 0xE046A2B252AF148Full, 0x03E8F170u, 2, 1, "scripts: (request, slot) -> bool"};
 inline constexpr nat::native look_settle = {"_0x445E49C55E96BD9E", 0x445E49C55E96BD9Eull, 0x03E84630u, 5, 1, "scripts: (request, key, ped (2), 0)"};
+// One piece on (Clothing picker, vi_clothes.hpp): the full look captured, then _0x702229C7017811F7(req, key) adds the
+// item or replaces what is in its slot (key = item | variant << 32, the 8-byte record of a request's item list: native
+// func_02151F, 0x5A0F5200818021F8.ysc.cs:11641-11660), then finalize and apply as any look. Scripts' wrapper: 2 in, 1 out.
+inline constexpr nat::native look_add_item = {"_0x702229C7017811F7 (add/replace item)", 0x702229C7017811F7ull, 0x03E82810u, 2, 1, "scripts: (request, key {item, variant}) -> bool"};
 struct look_job {
+    uint64_t add_key = 0;     // with mode 2: this item put on before the look is applied back (logged "vimenu: clothing:")
     uint32_t remove_slot = 0; // with mode 2: this slot emptied before the look is applied back
     int mode = 0;            // 0 body (strip), 1 outfit, 2 full look; -1: use `req` as given (dress again)
     uint64_t src[2] = {0, 0}, dst[2] = {0, 0};
@@ -249,10 +255,15 @@ struct look_runner {
     DWORD since = 0;
     uint32_t saved_req = 0;  // the look before the last strip (kept for "Dress Again")
     bool have_saved = false;
+    std::string trace;       // a wear's calls and answers, logged in one line when it ends
 
     void add(const look_job &job) { todo.push_back(job); }
     bool busy() const { return step != 0 || !todo.empty(); }
     void finish(const std::string &msg, bool release) {
+        if (j.add_key && g_diag_log) {
+            const std::string end = msg.rfind(j.what + ": ", 0) == 0 ? msg.substr(j.what.size() + 2) : msg;
+            g_diag_log(("vimenu: clothing: " + j.what + ": " + trace + " -> " + end).c_str());
+        }
         if (release && req) g_ch.fire(&app_release, {req});
         req = 0;
         step = 0;
@@ -269,6 +280,7 @@ struct look_runner {
             if (todo.empty()) return;
             j = todo.front();
             todo.erase(todo.begin());
+            trace.clear();
             if (j.mode < 0) {                     // dress again: the kept request goes straight to finalize
                 if (!have_saved) { note(j.what + ": no saved look"); return; }
                 if (!c.post(&app_finalize, {saved_req, 0, call_site})) { todo.insert(todo.begin(), j); return; }
@@ -292,6 +304,11 @@ struct look_runner {
             if (s == 0) return;
             if (s < 0) { finish(j.what + ": request refused", false); return; }
             req = static_cast<uint32_t>(r[0]);
+            {
+                char t[48];
+                sprintf_s(t, "request %X", req);
+                trace = t;
+            }
             if ((req & 0xFFFF) == 0xFFFF) { finish(j.what + ": no free request slot", false); req = 0; return; }
             const nat::native *cap = j.mode == 0 ? &app_capture_body : j.mode == 1 ? &app_capture_outfit : &app_capture_full;
             c.post(cap, {j.src[0], j.src[1], req});
@@ -313,6 +330,24 @@ struct look_runner {
                 g_ch.fire(&look_remove_slot, {req, j.remove_slot});
                 g_ch.fire(&look_settle, {req, 0, j.dst[0], j.dst[1], 0});
             }
+            if (j.add_key) {             // the piece put on: its answer is read (step 7) before the finalize
+                trace += ", full look captured";
+                if (!c.post(&look_add_item, {req, j.add_key})) { finish(j.what + ": the add call could not be posted", true); return; }
+                step = 7;
+                return;
+            }
+            c.post(&app_finalize, {req, 0, call_site});
+            step = 3;
+            since = now;
+        } else if (step == 7) {
+            const int s = c.poll(r);
+            if (s == 0) return;
+            char t[96];
+            sprintf_s(t, ", _0x702229C7017811F7(%X, %016llX) -> %s", req, static_cast<unsigned long long>(j.add_key),
+                      s < 0 ? "failed" : (r[0] & 0xFF) ? "1" : "0");
+            trace += t;
+            if (s < 0) { finish(j.what + ": the game did not take the piece", true); return; }
+            // An answer of 0 is logged but the look is applied anyway (what 0 means is not known yet).
             c.post(&app_finalize, {req, 0, call_site});
             step = 3;
             since = now;
@@ -327,6 +362,7 @@ struct look_runner {
         } else if (step == 4) {
             // Finished when the Task's result is in; otherwise apply after 4 s anyway (the apply streams too).
             if (!task_done(task) && now - since < 4000) return;
+            trace += task_done(task) ? ", finalize loaded" : ", finalize: no result in 4 s";
             c.post(&app_apply, {j.dst[0], j.dst[1], req, 0, call_site});
             step = 5;
             since = now;
@@ -730,7 +766,7 @@ struct options {
     bool super_jump = false, beast = false, fast_run = false, fast_swim = false, oxygen = false;
     bool custom_move = false, custom_swim = false;
     float move_speed = 1.0f, swim_speed = 1.0f;
-    float run_boost = 1.6f; // Fast Run's push: times a normal sprint
+    float run_boost = 1.6f; // Fast Run's push: times the ped's own running speed
     bool never_wanted = false;
     int wanted = 0;
     bool intox = false;
@@ -759,31 +795,39 @@ inline void apply_ragdoll() { g_ch.fire(find("SET_PED_CAN_RAGDOLL"), {g_me.ped[0
 inline DWORD g_protect_until = 0; // protection for a jump or slam, until then (GetTickCount)
 inline bool protected_now() { return o.god || (g_protect_until && GetTickCount() < g_protect_until); }
 
-// Super jump / beast mode: the jump button (pad A or Space, menu closed, on foot) gives the ped an upward and forward
-// speed with SET_ENTITY_VELOCITY(ped, vector) every tick for 300 ms, from when IS_ENTITY_IN_AIR reads true (or 200 ms
-// after the press): one or two kicks (2026-12-07 build: at 120 and 280 ms) barely lifted the ped, likely overwritten by
-// the jump's own movement the next frames (not proven). IS_PED_JUMPING never read true in game (2026-12-07 log). No super-jump native
-// exists on this build (menubase also does it by hand). Damage is off until a few seconds after the landing (a 15 m
-// fall otherwise hurts), and the jump's height is logged ("vimenu: check super jump: ...").
-// No Experimental needed: SET_ENTITY_VELOCITY (4 slots: the ped, the vector in two; the scripts' layout, e.g.
-// 0x0DC5CFBFA0C6288D.ysc.cs:91235), IS_ENTITY_IN_AIR and GET_ENTITY_COORDS are all named and script-confirmed. VI's
-// 61 story cheats (fork-review natives3/cheats.json) have no super jump, and no SET_SUPER_JUMP_THIS_FRAME was found
-// (fork-review natives/menu-natives.md:124).
+// Super jump / beast mode: a lift by coordinates. A ped on the ground drops SET_ENTITY_VELOCITY: in the 2026-12-07
+// test six kicks of (6 ahead, 16 up) m/s were written (GET_ENTITY_SPEED read 17.1 = |(6, 16)| just after), yet the ped
+// rose 0.2 m and IS_ENTITY_IN_AIR read 0; IS_PED_JUMPING never reads true on larp. SET_ENTITY_COORDS moves a ped
+// whatever it is doing (No Clip, Go To), and for a ped (entity type 3, IS_ENTITY_A_PED's test at 0x20843D9) b99f876b
+// 0x5C30320 hands z straight to the teleport 0x59BF440 with no ground offset (only types 2 and 4 get one), so a position
+// read and written back does not climb. So: on the jump button (pad X, the game's jump in Rockstar's layout, or Space)
+// the ped's position is read fresh (g_me.pos is up to 250 ms old), then each tick it is put on an arc: up `rise` metres
+// over `lift_ms`, fast first and slowing to the top as a thrown body does, ahead at the speed it ran plus a little.
+// Each tick also gives the arc's speed with SET_ENTITY_VELOCITY (off the ground the game may keep it, so the frames
+// between follow the arc; harmless if not), and at the top only the forward speed, to carry the fall. Damage is off
+// from the press until 3 s after the landing (a fall of 8 or 20 m hurts otherwise). Presses while a jump goes on are
+// counted, never restart it. One line per jump in the log: "vimenu: check super jump: ..." (start, the height read
+// right after the lift, the highest read, the landing).
+// Pad A no longer jumps: the 2026-12-07 presses were A, six of them 75-220 ms apart with the ped never in the air,
+// which looks like tapping to sprint (A sprints, X jumps in GTA V and RDR2's pad layout).
 struct jump_state {
-    DWORD at = 0;       // when the jump button was pressed, 0 = no jump
-    DWORD kick_from = 0; // when the kicks started (0: not yet)
-    int kicks = 0;
-    bool air = false;   // IS_ENTITY_IN_AIR read true since the press
-    bool told = false;  // the speed after the kicks asked for
-    float z0 = 0, apex = 0;
-    poller p_air, p_z;
+    int step = 0;         // 0 none; 1 reading where the ped is; 2 lifting; 3 falling, waiting for the landing
+    DWORD at = 0, lift_at = 0, top_at = 0, lift_ms = 0;
+    vec from, top, ahead; // where it started, where the lift left it, the forward speed carried (m/s)
+    float rise = 0, first_z = 0, apex = 0, last_z = 0;
+    bool read_top = false;
+    int moves = 0, still = 0, ignored = 0;
+    call_once c;
+    poller p_z;
     void reset() {
-        for (poller *p : {&p_air, &p_z})
-            if (p->slot >= 0) { g_ch.free(p->slot); p->slot = -1; }
+        c.cancel();
+        if (p_z.slot >= 0) { g_ch.free(p_z.slot); p_z.slot = -1; }
         *this = {};
     }
 };
 inline jump_state g_jump;
+// Set by the host each frame: the menu is open but the controller still plays (a keyboard menu with larp's hold_keys).
+inline bool g_game_input_under_menu = false;
 inline void jump_pressed() {
     if (!(o.super_jump || o.beast)) return;
     if (!g_me.have || g_me.in_vehicle) {
@@ -791,46 +835,79 @@ inline void jump_pressed() {
             g_diag_log(g_me.in_vehicle ? "vimenu: super jump press ignored: in a vehicle" : "vimenu: super jump press ignored: no player ped yet");
         return;
     }
+    if (g_jump.step) { ++g_jump.ignored; return; } // still going up or down: neither restarted nor stacked
     const DWORD now = GetTickCount();
-    if (g_diag_log) g_diag_log("vimenu: super jump pressed");
-    if (g_jump.at && now - g_jump.at < 1500) return; // still going up
     g_jump.reset();
+    if (!g_jump.c.post(find("GET_ENTITY_COORDS"), {g_me.ped[0], g_me.ped[1], 0})) {
+        if (g_diag_log) g_diag_log("vimenu: super jump press ignored: the position read could not be asked");
+        return;
+    }
+    g_jump.step = 1;
     g_jump.at = now;
-    g_jump.z0 = g_jump.apex = g_me.pos.z;
-    g_protect_until = now + (o.beast ? 8000 : 6000);
-}
-inline void jump_kick() {
-    const vec f = fwd_of(g_me.heading);
-    const float up = o.beast ? 24.0f : 16.0f, ahead_v = o.beast ? 10.0f : 6.0f;
-    std::vector<uint64_t> a = g_me.me();
-    pack(a, {f.x * ahead_v, f.y * ahead_v, up});
-    g_ch.fire(find("SET_ENTITY_VELOCITY"), a);
+    g_protect_until = now + 15000; // cut to 3 s after the landing once it is seen
+    if (g_diag_log) g_diag_log("vimenu: super jump pressed");
 }
 inline void jump_tick() {
     jump_state &j = g_jump;
-    const bool on = (o.super_jump || o.beast) && g_me.have && !g_me.in_vehicle;
-    if (!j.at) return;
-    if (!on) { j.reset(); return; }
-    const DWORD now = GetTickCount(), t = now - j.at;
-    const auto me = g_me.me();
-    if (j.p_air.step(find("IS_ENTITY_IN_AIR"), me, 0, !j.kick_from) && (j.p_air.r[0] & 0xFF)) j.air = true;
-    if (!j.kick_from && (j.air || t >= 200)) j.kick_from = now;
-    if (j.kick_from && now - j.kick_from <= 300) { jump_kick(); ++j.kicks; }
-    if (j.p_z.step(find("GET_ENTITY_COORDS"), {me[0], me[1], 0}, 50, t < 4000)) j.apex = std::max(j.apex, unpack(j.p_z.r).z);
-    if (j.kick_from && now - j.kick_from > 300 && !j.told) {
-        // Once, right after the kicks: the speed the ped kept.
-        diag_after("super jump (right after the kicks)", 0, {rd_velocity(g_me.ped), rd_in_air(g_me.ped)});
-        j.told = true;
-    }
-    if (t >= 4000) {
-        char b[200];
-        std::snprintf(b, sizeof(b), "vimenu: check super jump: %d kicks of %.0f m/s up from %u ms after the press (in the air before them: %s); "
-                      "height %.1f m -> highest %.1f m (+%.1f m)",
-                      j.kicks, o.beast ? 24.0 : 16.0, j.kick_from ? static_cast<unsigned>(j.kick_from - j.at) : 0u,
-                      j.air ? "yes" : "not read", j.z0, j.apex, j.apex - j.z0);
-        if (g_diag_log) g_diag_log(b);
+    if (!j.step) return;
+    const DWORD now = GetTickCount();
+    if (!((o.super_jump || o.beast) && g_me.have && !g_me.in_vehicle)) {
+        if (g_diag_log) g_diag_log("vimenu: check super jump: stopped part way (switched off, in a vehicle or no ped)");
         j.reset();
+        return;
     }
+    const auto me = g_me.me();
+    if (j.step == 1) {
+        uint64_t r[4];
+        const int s = j.c.poll(r);
+        if (s == 0 && now - j.at < 1000) return;
+        if (s <= 0) {
+            if (g_diag_log) g_diag_log("vimenu: check super jump: the start position could not be read");
+            j.reset();
+            return;
+        }
+        j.from = j.top = unpack(r);
+        j.apex = j.last_z = j.from.z;
+        const vec f = fwd_of(g_me.heading);
+        const float carry = std::min(g_me.speed, 12.0f) + (o.beast ? 4.0f : 2.0f);
+        j.ahead = {f.x * carry, f.y * carry, 0};
+        j.rise = o.beast ? 20.0f : 8.0f;
+        j.lift_ms = o.beast ? 800 : 500;
+        j.lift_at = now;
+        j.step = 2; // and the first move this tick
+    }
+    if (j.step == 2) {
+        const float T = j.lift_ms / 1000.0f, t = std::min(static_cast<float>(now - j.lift_at) / 1000.0f, T), u = t / T;
+        j.top = {j.from.x + j.ahead.x * t, j.from.y + j.ahead.y * t, j.from.z + j.rise * (1.0f - (1.0f - u) * (1.0f - u))};
+        put_coords(g_me.ped, j.top);
+        std::vector<uint64_t> a = me;
+        pack(a, {j.ahead.x, j.ahead.y, 2.0f * j.rise / T * (1.0f - u)});
+        g_ch.fire(find("SET_ENTITY_VELOCITY"), a);
+        ++j.moves;
+        if (u >= 1.0f) { j.step = 3; j.top_at = now; }
+        return;
+    }
+    // Falling: landed once z holds within 5 cm over two reads 100 ms apart (counted from 0.6 s after the top, so the
+    // slow start of the fall is not taken for a landing), or 12 s after the top.
+    if (!j.p_z.step(find("GET_ENTITY_COORDS"), {me[0], me[1], 0}, 100)) return;
+    const vec p = unpack(j.p_z.r);
+    if (!j.read_top) { j.first_z = p.z; j.read_top = true; }
+    j.apex = std::max(j.apex, p.z);
+    j.still = (now - j.top_at >= 600 && std::fabs(p.z - j.last_z) < 0.05f) ? j.still + 1 : 0;
+    j.last_z = p.z;
+    if (j.still < 2 && now - j.top_at < 12000) return;
+    g_protect_until = now + 3000;
+    if (g_diag_log) {
+        const float dx = p.x - j.from.x, dy = p.y - j.from.y;
+        char b[400];
+        std::snprintf(b, sizeof(b),
+                      "vimenu: check super jump: from (%.1f, %.1f, %.1f) put %.0f m up over %u ms in %d moves; read %+.1f m right after the lift, "
+                      "highest read %+.1f m; landed at (%.1f, %.1f, %.1f), %.1f m away, %.1f s after the press%s; %d more presses ignored meanwhile",
+                      j.from.x, j.from.y, j.from.z, j.rise, static_cast<unsigned>(j.lift_ms), j.moves, j.first_z - j.from.z, j.apex - j.from.z,
+                      p.x, p.y, p.z, std::sqrt(dx * dx + dy * dy), (now - j.at) / 1000.0, j.still < 2 ? " (no landing seen in 12 s)" : "", j.ignored);
+        g_diag_log(b);
+    }
+    j.reset();
 }
 
 // Force gun: when you fire, what you aim at is pushed away from you (APPLY_FORCE_TO_ENTITY with the scripts' shape
@@ -1156,9 +1233,9 @@ inline void spawn_saved(const saved_ped &sp) {
 // animals have no melee moves), so the menu makes one: the attack button (B) while you are an animal you became here
 // plays the animal's fight move, when the game has one, and hurts the nearest person within reach
 // (APPLY_DAMAGE_TO_PED(ped, damage, -1, attacker, 1, 0x4C9EF866), as the scripts call it).
-inline uint32_t animal_weapon(uint64_t model) { // nonzero for an animal model (kPedModels groups 4.. are animals)
+inline uint32_t animal_weapon(uint64_t model) { // nonzero for an animal model (kPedModels groups kPedFirstAnimalGroup..)
     for (const auto &m : kPedModels)
-        if (m.key == model) return m.group >= 4 ? 1u : 0u;
+        if (m.key == model) return m.group >= kPedFirstAnimalGroup ? 1u : 0u;
     return 0;
 }
 inline const char *animal_name_of(uint64_t model) {
@@ -1462,7 +1539,9 @@ inline suicide_job g_suicide;
 inline void suicide_tick() { g_suicide.tick(); }
 
 // Move rate read-back: the top speed on foot (GET_ENTITY_SPEED, polled every 250 ms by the player state) over 10 s
-// windows while a rate is held, and over the 10 s after it goes off, logged ("vimenu: check move rate ...").
+// windows while a rate is held, and over the 10 s after it goes off, logged ("vimenu: check move rate ..."). It is the
+// physics speed: a velocity just written counts (the 17.1 m/s of 2026-12-07 was a super jump kick, |(6, 16)|), Fast
+// Run's moves by coordinates do not (see "vimenu: check fast run" for those).
 inline void speed_check(float rate, bool p) {
     static DWORD from = 0;
     static float top = 0, held_rate = 0;
@@ -1490,52 +1569,123 @@ inline void speed_check(float rate, bool p) {
 
 // ---------------------------------------------------------------- per frame
 
-// Fast Run push. VI has no sprint multiplier: none of its 61 story cheats is a speed one (fork-review natives3/cheats.json),
-// SET_RUN_SPRINT_MULTIPLIER_FOR_PLAYER was not found (fork-review natives/menu-natives.md:124), and the move rate stops at
-// 1.15 (about 7 m/s against 6 in game, 2026-12-07). So while the player sprints on foot with the menu closed
-// (IS_PED_SPRINTING, polled every 100 ms) the ped is pushed each tick: SET_ENTITY_VELOCITY(ped, heading * speed, z as
-// GET_ENTITY_VELOCITY last read it). The speed ramps over 0.6 s up to Fast Run Boost times a normal sprint (7 m/s): a
-// fixed target, not the speed read (that includes the push and would climb). Nothing while rising or falling (|z| > 2),
-// and it stops on the tick the sprint reads false. Each sprint's top speed goes to the log ("vimenu: check fast run boost").
-inline constexpr float normal_sprint = 7.0f;
+// Fast Run push, by coordinates. VI has no sprint multiplier: none of its 61 story cheats is a speed one (fork-review
+// natives3/cheats.json), SET_RUN_SPRINT_MULTIPLIER_FOR_PLAYER was not found (fork-review natives/menu-natives.md:124),
+// and the move rate stops at 1.15. A ped on the ground drops SET_ENTITY_VELOCITY (see the super jump), so the old
+// velocity push could not have worked; it never even ran in the 2026-12-07 test, since it waited for the menu to close
+// while the keyboard menu stayed open and the controller ran the player.
+// Now, while the ped runs on foot (GET_ENTITY_SPEED at least 3 m/s: a run or a sprint), every second tick it is put
+// ahead of itself: tick A asks GET_ENTITY_COORDS and GET_ENTITY_SPEED (they run at the end of that tick), tick B moves
+// it with SET_ENTITY_COORDS to that position plus one frame of its own running (the frame between the read and the
+// move, or the move would undo it) plus (Fast Run Boost - 1) x its speed x the time since the last push, at most
+// 0.75 m a push. The direction is the ped's own step (this read minus where it was put, or read, before), else its
+// heading; z follows that step's slope. No push while it rises or falls (its own step over 4 m/s up or down), when
+// its own step is under a third of what its speed says (it ran into something), in a vehicle, in No Clip or during a
+// super jump. The menu may be open when the controller still plays the game (a keyboard menu); a pad menu keeps all
+// input from the game, so the ped stands.
+// One line per run in the log ("vimenu: check fast run: ..."): where it started and ended, the metres the pushes
+// added and the ped's own top speed.
+inline constexpr float run_min_speed = 3.0f;
 struct run_boost_state {
-    poller p_sprint, p_vel;
-    bool sprinting = false;
-    DWORD from = 0;
-    float vz = 0, top = 0, target = 0;
-    int pushes = 0;
+    call_once c_pos, c_speed;
+    bool asked = false, running = false;
+    int got_pos = 0, got_speed = 0, pushes = 0;
+    int base_frames = 0; // frames from `base` (where it was put, or read) to the next read; 0 = not known
+    uint64_t r_pos[4] = {}, r_speed[4] = {};
+    vec base, start, end;
+    DWORD asked_at = 0, from = 0, push_at = 0, tick_at = 0, slow_since = 0;
+    float frame_s = 1.0f / 30.0f, top = 0, added = 0;
 };
 inline run_boost_state g_run;
 inline void run_boost_tick(bool p) {
     run_boost_state &r = g_run;
-    const bool armed = o.fast_run && p && !g_me.in_vehicle && !vx::vmenu::g.open;
-    const auto me = g_me.me();
-    if (r.p_sprint.step(find("IS_PED_SPRINTING"), me, 100, armed)) r.sprinting = (r.p_sprint.r[0] & 0xFF) != 0;
-    if (!armed) r.sprinting = false;
-    if (r.p_vel.step(find("GET_ENTITY_VELOCITY"), {me[0], me[1], static_cast<uint64_t>(-1)}, 100, armed && r.sprinting))
-        r.vz = unpack(r.p_vel.r).z;
     const DWORD now = GetTickCount();
-    if (!r.sprinting) {
-        if (r.from) {
-            char b[200];
-            std::snprintf(b, sizeof(b), "vimenu: check fast run boost: %d pushes toward %.1f m/s over %.1f s of sprint; top speed read %.1f m/s",
-                          r.pushes, r.target, (now - r.from) / 1000.0, r.top);
-            if (g_diag_log) g_diag_log(b);
-            r.from = 0;
+    if (r.tick_at) r.frame_s += (std::clamp((now - r.tick_at) / 1000.0f, 0.005f, 0.1f) - r.frame_s) * 0.2f;
+    r.tick_at = now;
+    const bool armed = o.fast_run && o.run_boost > 1.0f && p && !g_me.in_vehicle && !g_noclip.on && !g_jump.step &&
+                       (!vx::vmenu::g.open || g_game_input_under_menu);
+    auto end_run = [&r, now] {
+        if (r.running && g_diag_log) {
+            const float dx = r.end.x - r.start.x, dy = r.end.y - r.start.y;
+            char b[320];
+            std::snprintf(b, sizeof(b),
+                          "vimenu: check fast run: %d pushes over %.1f s of running (boost %.1f): from (%.1f, %.1f, %.1f) to (%.1f, %.1f, %.1f), "
+                          "%.1f m in all, %.1f m of it pushed; own speed read up to %.1f m/s",
+                          r.pushes, (now - r.from) / 1000.0, o.run_boost, r.start.x, r.start.y, r.start.z, r.end.x, r.end.y, r.end.z,
+                          std::sqrt(dx * dx + dy * dy), r.added, r.top);
+            g_diag_log(b);
         }
+        r.running = false;
+        r.slow_since = 0;
+    };
+    if (!armed) {
+        r.c_pos.cancel();
+        r.c_speed.cancel();
+        r.asked = false;
+        r.base_frames = 0;
+        end_run();
         return;
     }
-    if (!r.from) { r.from = now; r.top = 0; r.pushes = 0; }
-    r.top = std::max(r.top, g_me.speed);
-    if (r.vz > 2.0f || r.vz < -2.0f) return;
-    const float ramp = std::min(1.0f, (now - r.from) / 600.0f);
-    r.target = normal_sprint * o.run_boost;
-    const float sp = normal_sprint + (r.target - normal_sprint) * ramp;
-    if (o.run_boost <= 1.0f) return;
-    const vec f = fwd_of(g_me.heading);
-    std::vector<uint64_t> a = me;
-    pack(a, {f.x * sp, f.y * sp, r.vz});
-    g_ch.fire(find("SET_ENTITY_VELOCITY"), a);
+    if (!r.asked) { // tick A
+        const auto me = g_me.me();
+        r.got_pos = r.got_speed = 0;
+        r.c_pos.post(find("GET_ENTITY_COORDS"), {me[0], me[1], 0});
+        r.c_speed.post(find("GET_ENTITY_SPEED"), me);
+        r.asked = true;
+        r.asked_at = now;
+        return;
+    }
+    if (!r.got_pos) r.got_pos = r.c_pos.poll(r.r_pos);
+    if (!r.got_speed) r.got_speed = r.c_speed.poll(r.r_speed);
+    if ((!r.got_pos || !r.got_speed) && now - r.asked_at < 1000) return;
+    // Tick B: both read (or given up on).
+    r.c_pos.cancel();
+    r.c_speed.cancel();
+    r.asked = false;
+    const int frames = r.base_frames;
+    r.base_frames = 0;
+    if (r.got_pos <= 0 || r.got_speed <= 0) return;
+    const vec at = unpack(r.r_pos), prev = r.base;
+    const float speed = as_f32(r.r_speed[0]);
+    // Not moved this tick: the next read (end of the next tick) is two frames of its own movement from this one.
+    r.base = at;
+    r.base_frames = 2;
+    if (speed < run_min_speed) {
+        // A run ends once it has been slow for half a second (a turn dips the speed for a moment).
+        if (r.running && !r.slow_since) r.slow_since = now;
+        if (r.running && now - r.slow_since >= 500) end_run();
+        return;
+    }
+    r.slow_since = 0;
+    if (!r.running) {
+        r.running = true;
+        r.from = r.push_at = now;
+        r.start = at;
+        r.top = r.added = 0;
+        r.pushes = 0;
+    }
+    r.end = at;
+    r.top = std::max(r.top, speed);
+    const float dt = std::min((now - r.push_at) / 1000.0f, 0.25f);
+    r.push_at = now;
+    vec dir = fwd_of(g_me.heading);
+    float slope = 0;
+    if (frames) {
+        // Its own step since the last base (where it was put, or read): `frames` frames of its own running.
+        const vec s = {at.x - prev.x, at.y - prev.y, at.z - prev.z};
+        const float h = std::sqrt(s.x * s.x + s.y * s.y), span = r.frame_s * frames;
+        if (std::fabs(s.z) > 4.0f * span) return; // rising or falling
+        if (h < speed * span / 3.0f) return;      // stalled against something
+        if (s.x * dir.x + s.y * dir.y > 0.0f) dir = {s.x / h, s.y / h, 0};
+        slope = std::clamp(s.z / h, -0.5f, 0.5f);
+    }
+    const float extra = std::min((o.run_boost - 1.0f) * speed * dt, 0.75f), d = speed * r.frame_s + extra;
+    const vec to = {at.x + dir.x * d, at.y + dir.y * d, at.z + slope * d};
+    put_coords(g_me.ped, to);
+    // Moved: the next read is one frame of its own running from here.
+    r.base = r.end = to;
+    r.base_frames = 1;
+    r.added += extra;
     ++r.pushes;
 }
 
@@ -1644,15 +1794,15 @@ inline void page_player(std::vector<item> &v, bool p, bool x) {
     v.push_back(check("Everyone Ignore Player", std::string("People and police take no notice of you.") + exp_note, &o.ignore,
                       [me] { if (!o.ignore) g_ch.fire(find("SET_EVERYONE_IGNORE_PLAYER"), {me[0], me[1], 0}); }, p && x));
     v.push_back(header("Movement"));
-    v.push_back(check("Super Jump", "Jump much higher and further than you normally could (jump button, menu closed).", &o.super_jump, [] {
-        if (g_diag_log) g_diag_log(o.super_jump ? "vimenu: Super Jump on: the jump button now kicks you up" : "vimenu: Super Jump off");
+    v.push_back(check("Super Jump", "Jump about 8 m up and well ahead: X on the controller (the game's jump) or Space, on foot.", &o.super_jump, [] {
+        if (g_diag_log) g_diag_log(o.super_jump ? "vimenu: Super Jump on: X (or Space) now lifts you" : "vimenu: Super Jump off");
     }, p));
-    v.push_back(check("Beast Mode", "Leap even higher and further than super jump.", &o.beast, [] {
-        if (g_diag_log) g_diag_log(o.beast ? "vimenu: Beast Mode on: the jump button now kicks you up" : "vimenu: Beast Mode off");
+    v.push_back(check("Beast Mode", "Leap about 20 m up and further than super jump (X or Space).", &o.beast, [] {
+        if (g_diag_log) g_diag_log(o.beast ? "vimenu: Beast Mode on: X (or Space) now lifts you" : "vimenu: Beast Mode off");
     }, p));
-    v.push_back(check("Fast Run", "Run faster: the highest move rate the game takes (1.15), and while you sprint on foot a push up to the boost below.",
+    v.push_back(check("Fast Run", "Run faster: the highest move rate the game takes (1.15), and while you run on foot you are moved ahead at the boost below.",
                       &o.fast_run, {}, p));
-    v.push_back(fslider("Fast Run Boost", "How fast Fast Run pushes a sprint, times a normal sprint (about 7 m/s).", &o.run_boost, 1.0f, 2.5f, 0.1f));
+    v.push_back(fslider("Fast Run Boost", "How fast Fast Run moves you, times your own running speed (1 = no push).", &o.run_boost, 1.0f, 2.5f, 0.1f));
     v.push_back(check("Fast Swim", "Swim 15% faster (1.15, the highest move rate the game takes).", &o.fast_swim, {}, p));
     v.push_back(check("Custom Move Speed", "Use the move speed below on land.", &o.custom_move, {}, p));
     v.push_back(fslider("Move Speed", "Your move rate on land (1 = normal, 1.15 the game's most).", &o.move_speed, 0.5f, max_move_rate, 0.05f));
@@ -1833,7 +1983,9 @@ inline const PedModelPick *ped_by_model(const std::string &s) {
         if (_stricmp(m.model, s.c_str()) == 0) return &m;
     return nullptr;
 }
-constexpr int ped_story_group = 0, ped_first_animal_group = 4; // kPedGroups: 0 story, 1 characters, 2 men, 3 women, 4.. animals
+// kPedGroups (ped_models.inc, tools/gen_ped_groups.py): 0 story, then cutscene characters, mission people, animals.
+constexpr int ped_story_group = 0, ped_first_animal_group = kPedFirstAnimalGroup;
+constexpr int ped_all_matches = -1; // g_ped_group: every model the filter matches, from all groups
 // A model name from the clipboard: only the game's own ped models (a wrong name would wait 15 s for a load that never comes).
 inline void ped_by_name(bool become) {
     const std::string s = clipboard_text();
@@ -1963,11 +2115,16 @@ inline void page_ped_groups(std::vector<item> &v, bool p, bool x) {
         for (const auto &m : kPedModels) n += (m.group == gi && ped_pick_shown(m)) ? 1 : 0;
         if (!n) continue;
         total += n;
-        std::string desc = gi == ped_story_group ? "Jason's and Lucia's player models."
-                           : gi < ped_first_animal_group ? "People of the game."
-                                                         : "Animals. Becoming an animal is untested: it may not work, or you may not be able to move.";
+        std::string desc = kPedGroupDesc[gi];
+        if (gi >= ped_first_animal_group) desc += " Becoming an animal is untested: it may not work, or you may not be able to move.";
         v.push_back(go(std::string(kPedGroups[gi]) + " (" + std::to_string(n) + ")", desc, P_PED_LIST, [gi] { g_ped_group = gi; }));
     }
+    // With a filter: every match in one list too, whatever its group.
+    if (!g_ped_filter.empty() && total)
+        v.insert(v.begin() + (g_note.empty() ? 3 : 4),
+                 go("All Matches For \"" + g_ped_filter + "\" (" + std::to_string(total) + ")",
+                    "Every person and animal whose name or model has the filter word, from all groups.", P_PED_LIST,
+                    [] { g_ped_group = ped_all_matches; }));
     if (!total) v.push_back(button("No model has \"" + g_ped_filter + "\"", "Press Filter with an empty clipboard to clear it.", {}, false));
 }
 
@@ -1975,9 +2132,9 @@ inline void page_ped_list(std::vector<item> &v, bool p, bool x) {
     if (!g_note.empty()) v.push_back(status_row());
     const bool become = g_ped_mode == 0;
     for (const auto &m : kPedModels) {
-        if (m.group != g_ped_group || !ped_pick_shown(m)) continue;
+        if ((g_ped_group != ped_all_matches && m.group != g_ped_group) || !ped_pick_shown(m)) continue;
         const uint64_t key = m.key;
-        const std::string name = m.name;
+        const std::string name = g_ped_group == ped_all_matches ? std::string(m.name) + " (" + kPedGroups[m.group] + ")" : std::string(m.name);
         v.push_back(button(name,
                            std::string(become ? "Appears 2 m in front of you and you become them. Model " : "Appears 2 m in front of you. Model ") +
                                m.model + "." + exp_note,
@@ -1999,7 +2156,7 @@ inline void page_look(std::vector<item> &v, bool p, bool x) {
                        p && x && !g_look.busy()));
     v.push_back(button("Copy Look Of Nearest Ped", std::string("Their whole look (hair and body too).") + look_note, [] { g_nearest_ped.start(4); },
                        p && x && !g_look.busy()));
-    v.push_back(sub("Clothing", "Take off one piece at a time, by category: hats, glasses, jackets, tops, pants, shoes...", P_CLOTHES));
+    v.push_back(sub("Clothing", "Wear any piece the game has for you, by category (hats, glasses, jackets, tops, pants, shoes...), or take one off.", P_CLOTHES));
     v.push_back(sub("Outfits", "The model's numbered outfits (outfit_00 ...).", P_OUTFITS));
     v.push_back(header("Jason & Lucia"));
     v.push_back(button("Clear Jason's Saved Hat", std::string("Clears his remembered hat slot: the hat stays on now and is gone the next time the game dresses him.") + exp_note,
@@ -2008,6 +2165,8 @@ inline void page_look(std::vector<item> &v, bool p, bool x) {
                        [] { g_ch.fire(&head_slot_clear, {perschar_lucia, 0}); note("Lucia's saved hat cleared (shows next time she is dressed)"); }, p && x));
 }
 
+// The Clothing picker's rows at the top of the Clothing page (vi_clothes.hpp sets this; without that file, none).
+inline void (*g_clothes_rows)(std::vector<item> &v, bool p, bool x) = nullptr;
 // Clothing by category: the game's slots (joaat of the garment noun), each taken off on its own.
 struct cloth_slot { const char *label; uint32_t hash; };
 struct cloth_cat { const char *label; std::vector<cloth_slot> slots; };
@@ -2038,7 +2197,9 @@ inline void take_off(uint32_t slot, const char *what) {
 }
 inline void page_clothes(std::vector<item> &v, bool p, bool x) {
     if (!g_note.empty()) v.push_back(status_row());
+    if (g_clothes_rows) g_clothes_rows(v, p, x);
     const auto &cs = cloth_cats();
+    if (g_clothes_rows) v.push_back(header("Take Off"));
     for (int i = 0; i < static_cast<int>(cs.size()); ++i)
         v.push_back(go(cs[static_cast<size_t>(i)].label, "", P_CLOTHES_CAT, [i] { g_cloth_cat = i; }));
     v.push_back(button("Dress Again", "Back to the look you had before Undress Me.", [] { dress_again(); }, p && x && !g_look.busy()));

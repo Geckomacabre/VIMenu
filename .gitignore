@@ -1,8 +1,8 @@
 build/
-*.exp
 *.lib
+*.exp
 *.obj
-# Game-derived data kept on your own machine: map places and vehicle look recipes.
-vi_vehicle_data.hpp
-# Police & Emergency data (forces, their styles, police population sets), also made from the game.
+# Clothing item list (the appearance tint database keys), made from the game by tools/gen_clothing_catalog.py.
+vi_clothing_data.hpp
 emergency_data.hpp
+vi_vehicle_data.hpp

@@ -1,9 +1,13 @@
 @echo off
 rem Builds and runs the offline check of vimenu.asi (no game): asi\test\harness.cpp. Needs build\vimenu.asi (asi\Build.cmd)
 rem and a ScriptHookVI.dll: the first argument, or the VIMENU_SHVI environment variable.
+rem Optional: larp's prepared game image (larp-image-b99f876b74d4a77f.dll, from larp's cache\images): the second argument,
+rem or VIMENU_IMAGE. A copy is mapped (never run), so Snow and Set Cash To are checked against the real bytes.
 setlocal
 set SHVI=%~1
 if "%SHVI%"=="" set SHVI=%VIMENU_SHVI%
+set IMAGE=%~2
+if "%IMAGE%"=="" set IMAGE=%VIMENU_IMAGE%
 if "%SHVI%"=="" (
     echo Run.cmd: give the path of a ScriptHookVI.dll, or set VIMENU_SHVI
     exit /b 2
@@ -21,7 +25,12 @@ copy /y build\vimenu.asi build\test\run\vimenu.asi >nul
 rem A small animation list, so the Emotes pages have something to show.
 copy /y asi\test\anims_fixture.txt build\test\run\vimenu_anims.txt >nul
 copy /y asi\test\emote_names_fixture.txt build\test\run\vimenu_emote_names.txt >nul
-build\test\harness.exe "%SHVI%" build\test\run\vimenu.asi
+set IMAGE_ARG=
+if not "%IMAGE%"=="" (
+    copy /y "%IMAGE%" build\test\run\larp-image-b99f876b74d4a77f.dll >nul || (popd & exit /b 1)
+    set IMAGE_ARG=build\test\run\larp-image-b99f876b74d4a77f.dll
+)
+build\test\harness.exe "%SHVI%" build\test\run\vimenu.asi %IMAGE_ARG%
 set code=%errorlevel%
 cl /nologo /W4 /EHsc /MT /std:c++17 /DNOMINMAX /Fobuild\test\ asi\test\ini_test.cpp /link /out:build\test\ini_test.exe
 if errorlevel 1 (popd & exit /b 1)

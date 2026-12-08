@@ -14,6 +14,8 @@
 #include <cstdio>
 #include <cstring>
 #include <string>
+#include <string_view>
+#include <unordered_map>
 #include <vector>
 #include "natives.hpp"
 #include "trainer.h"
@@ -27,11 +29,21 @@ namespace vx::trainer {
 
 // ---------------------------------------------------------------- natives by name
 
+// By name through an index made on first use: the table has about 1,800 natives, and a strcmp scan of it ran about
+// 45 times a tick (the player polls, the held options, the modules' ticks). A name in the table twice keeps its first
+// entry, as the scan did.
 inline const nat::native *find(const char *name) {
-    for (const auto &n : nat::all)
-        if (std::strcmp(n.name, name) == 0)
-            return &n;
-    return nullptr;
+    if (!name)
+        return nullptr;
+    static const std::unordered_map<std::string_view, const nat::native *> index = [] {
+        std::unordered_map<std::string_view, const nat::native *> m;
+        m.reserve(sizeof(nat::all) / sizeof(nat::all[0]));
+        for (const auto &n : nat::all)
+            m.emplace(n.name, &n);
+        return m;
+    }();
+    const auto it = index.find(std::string_view(name));
+    return it == index.end() ? nullptr : it->second;
 }
 
 inline uint32_t joaat(const char *s) {
@@ -285,8 +297,10 @@ struct player_state {
             veh[1] = p_veh.r[1];
             in_vehicle = (veh[0] | veh[1]) != 0;
         }
+#ifndef VX_ASI // only the ReShade tab shows it: vimenu.asi has no reader (2 reads a second saved)
         if (p_wanted.step(find("GET_PLAYER_WANTED_LEVEL"), {ped[0], ped[1]}, 500, have))
             wanted = static_cast<int32_t>(p_wanted.r[0]);
+#endif
         if (p_max.step(find("GET_PED_MAX_HEALTH"), {ped[0], ped[1]}, 2000, have))
             max_health = static_cast<int32_t>(p_max.r[0]);
         if (p_heading.step(find("GET_ENTITY_HEADING"), {ped[0], ped[1]}, 250, have))

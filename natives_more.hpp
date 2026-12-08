@@ -1,9 +1,14 @@
 // More named natives: names and argument lists from gta6-menu-base NATIVES.md (PS5 01.002.001; the hashes are the
 // same on this build), handler RVAs from this build's scan (b99f876b74d4a77f). Slot counts DERIVED from the
 // argument list (entity/ped/vehicle/object/vector = 2): unconfirmed in game, so treat as Experimental.
+// natives_vise.hpp (generated, tools/gen_natives_vise.py): VISE's names for the hashes neither table has, source "vise";
+// names only (vise_name, for the log), not indexed by find_any.
 #pragma once
 #include <cstring>
+#include <string_view>
+#include <unordered_map>
 #include "natives.hpp"
+#include "natives_vise.hpp"
 namespace vx::nat {
 struct native_ext { const char *name; uint64_t hash; uint32_t rva; uint8_t argc, ret; const char *args; };
 inline constexpr native_ext more[] = {
@@ -110,7 +115,7 @@ inline constexpr native_ext more[] = {
     {"IS_VEHICLE_ALARM_ACTIVATED", 0xBADBA0A62170658Bull, 0x04A89C70u, 2, 1, "Vehicle vehicle"},
     {"IS_VEHICLE_A_CONVERTIBLE", 0x4393C2F18484220Cull, 0x04A89C00u, 3, 1, "Vehicle vehicle, BOOL p1"},
     {"IS_VEHICLE_EXTRA_TURNED_ON", 0xDAE82BAE3137EEBDull, 0x04A8A040u, 3, 1, "Vehicle vehicle, int extraId"},
-    {"IS_VEHICLE_SEAT_FREE", 0xB24186B0315E971Bull, 0x04A896C0u, 3, 1, "ent veh, i seat"},
+    {"_IS_SEAT_WARP_ONLY", 0xB24186B0315E971Bull, 0x04A896C0u, 3, 1, "ent veh, i seat (was misnamed IS_VEHICLE_SEAT_FREE; natives.hpp has that one, 0x355B131B1FAD3E4E)"},
     {"IS_VEHICLE_SIREN_AUDIO_ON", 0xC32047AEEAF9E21Bull, 0x04A8A780u, 2, 1, "Vehicle vehicle"},
     {"IS_VEHICLE_SIREN_ON", 0x2BD8340A7E0612F6ull, 0x04A8A7E0u, 2, 1, "Vehicle vehicle"},
     {"IS_VEHICLE_SPRAYABLE", 0x72A056E47F0055ECull, 0x04A8A840u, 2, 1, "Vehicle vehicle"},
@@ -412,15 +417,22 @@ inline constexpr native_ext more[] = {
 // A native by name from either table, as the channel takes it (nat::native). nullptr when unknown. The
 // natives_more entries keep source "derived" so callers can tell them apart; gate them on Experimental.
 inline const native *find_any(const char *name) {
-    for (const auto &n : all)
-        if (std::strcmp(n.name, name) == 0) return &n;
-    static native copies[sizeof(more) / sizeof(more[0])];
-    static bool made[sizeof(more) / sizeof(more[0])] = {};
-    for (size_t i = 0; i < sizeof(more) / sizeof(more[0]); ++i)
-        if (std::strcmp(more[i].name, name) == 0) {
-            if (!made[i]) { copies[i] = {more[i].name, more[i].hash, more[i].rva, more[i].argc, more[i].ret, "derived"}; made[i] = true; }
-            return &copies[i];
+    if (!name) return nullptr;
+    constexpr size_t n_more = sizeof(more) / sizeof(more[0]);
+    static native copies[n_more];
+    // One index over both tables, made on first use (a strcmp scan of both ran on every lookup); natives.hpp's entry
+    // wins for a name in both, and the first of a name twice in one table, as the scans did.
+    static const std::unordered_map<std::string_view, const native *> index = [] {
+        std::unordered_map<std::string_view, const native *> m;
+        m.reserve(sizeof(all) / sizeof(all[0]) + sizeof(more) / sizeof(more[0]));
+        for (const auto &n : all) m.emplace(n.name, &n);
+        for (size_t i = 0; i < sizeof(more) / sizeof(more[0]); ++i) {
+            copies[i] = {more[i].name, more[i].hash, more[i].rva, more[i].argc, more[i].ret, "derived"};
+            m.emplace(more[i].name, &copies[i]);
         }
-    return nullptr;
+        return m;
+    }();
+    const auto it = index.find(std::string_view(name));
+    return it == index.end() ? nullptr : it->second;
 }
 } // namespace vx::nat

@@ -1,0 +1,1562 @@
+[
+ {
+  "wanted": "PLAYER_ID",
+  "name": "GET_PLAYER_INDEX",
+  "hash": "0x26A8372BB81C7A4F",
+  "rva": "0x04501320",
+  "slots": 0,
+  "ret": 1,
+  "layout": "() -> player index (int, 1 slot)",
+  "confidence": "high",
+  "calls": 10235,
+  "note": "Same role as PLAYER_ID: 0 args, 1 int slot, 10,235 calls; result feeds the player-index natives (e.g. _0x7FB384F8DD8F14DF, GET_PLAYER_PED).",
+  "evidence": [
+   "0x0073741BBF863C76.ysc.cs:36513  v_0133E6_0 = Native.PLAYER.GET_PLAYER_INDEX();",
+   "0x03A7BC8409368B54.ysc.cs:5672  v_00294E_3 = Native.PLAYER.GET_PLAYER_INDEX();",
+   "0x05E492C082819AFC.ysc.cs:43063  v_016A83_0 = Native.PLAYER.GET_PLAYER_INDEX();"
+  ]
+ },
+ {
+  "wanted": "GET_PLAYER_PED",
+  "name": "GET_PLAYER_PED",
+  "hash": "0x2DFE46C8D8A0DAA1",
+  "rva": "0x045013E0",
+  "slots": 1,
+  "ret": 2,
+  "layout": "player(1) -> ped ent(2)",
+  "confidence": "high",
+  "calls": 174,
+  "note": "Decompiler-named; player index passed as a byte/int (load_u8(p0,0x30)).",
+  "evidence": [
+   "0x01DEF83E0F656A0F.ysc.cs:12410  v_006DF1_1 = Native.PLAYER.GET_PLAYER_PED(v_006DE6_0);",
+   "0x947D998BD81F7AC1.ysc.cs:1057176  v_20C6E3_1 = Native.PLAYER.GET_PLAYER_PED(v_20C6DB_0);",
+   "shared.ysc.cs:2794893  v_4D27D3_2 = Native.PLAYER.GET_PLAYER_PED(p1);"
+  ]
+ },
+ {
+  "wanted": "PLAYER_PED_ID",
+  "name": "PLAYER_PED_ID",
+  "hash": "0x6471F11FF69D8A77",
+  "rva": "0x04504480",
+  "slots": 0,
+  "ret": 2,
+  "layout": "() -> ped ent(2)",
+  "confidence": "high",
+  "calls": 99718,
+  "note": "99,718 calls.",
+  "evidence": [
+   "0x0073741BBF863C76.ysc.cs:13010  v_006281_1 = Native.PLAYER.PLAYER_PED_ID();",
+   "0x0073741BBF863C76.ysc.cs:96397  v_0382CE_0 = Native.PLAYER.PLAYER_PED_ID();",
+   "0x0073741BBF863C76.ysc.cs:138489  v_053370_15 = Native.PLAYER.PLAYER_PED_ID();"
+  ]
+ },
+ {
+  "wanted": "SET_PLAYER_INVINCIBLE",
+  "name": "_0x7FB384F8DD8F14DF",
+  "hash": "0x7FB384F8DD8F14DF",
+  "rva": "0x04508020",
+  "slots": 2,
+  "ret": 0,
+  "layout": "player(1), bool(1)",
+  "confidence": "low",
+  "calls": 3,
+  "note": "Sits where SET_PLAYER_I* sorts (between SET_PLAYER_HEALTH_RECHARGE_MULTIPLIER and the SET_PLAYER_L* block); called as (GET_PLAYER_INDEX(), 0/1). Only 3 calls in one script. Use SET_ENTITY_INVINCIBLE(PLAYER_PED_ID(),1) instead (high).",
+  "evidence": [
+   "0x750E719366B910EA.ysc.cs:59932  Native._0x7FB384F8DD8F14DF(v_024C93_4, 0);",
+   "0x750E719366B910EA.ysc.cs:62503  Native._0x7FB384F8DD8F14DF(v_027089_0, 1);",
+   "0x750E719366B910EA.ysc.cs:65951  Native._0x7FB384F8DD8F14DF(v_0292D9_0, 1);"
+  ]
+ },
+ {
+  "wanted": "SET_ENTITY_INVINCIBLE",
+  "name": "SET_ENTITY_INVINCIBLE",
+  "hash": "0x3BD903475A3C78C9",
+  "rva": "0x03C14370",
+  "slots": 3,
+  "ret": 0,
+  "layout": "entity ent(2), bool(1)",
+  "confidence": "high",
+  "calls": 2857,
+  "note": "Recommended god-mode route (2,857 calls).",
+  "evidence": [
+   "0x0073741BBF863C76.ysc.cs:31808  Native.ENTITY.SET_ENTITY_INVINCIBLE(local_0, local_1, 1);",
+   "0x0DC5CFBFA0C6288D.ysc.cs:90731  Native.ENTITY.SET_ENTITY_INVINCIBLE(local_0, local_1, 1);",
+   "0x2669F71272246081.ysc.cs:134300  Native.ENTITY.SET_ENTITY_INVINCIBLE(local_7, local_8, 1);"
+  ]
+ },
+ {
+  "wanted": "GET_PLAYER_WANTED_LEVEL",
+  "name": "GET_PLAYER_WANTED_LEVEL",
+  "hash": "0xF6740262543ACD06",
+  "rva": "0x03E885A0",
+  "slots": 2,
+  "ret": 1,
+  "layout": "ped ent(2) -> int",
+  "confidence": "high",
+  "calls": 2218,
+  "note": "Takes the player PED (from PLAYER_PED_ID), not the player index.",
+  "evidence": [
+   "0x0073741BBF863C76.ysc.cs:26117  v_00D058_1 = Native.PLAYER.GET_PLAYER_WANTED_LEVEL(local_16, local_17);",
+   "0x1D4A090C51E42555.ysc.cs:18542  v_00AC24_1 = Native.PLAYER.GET_PLAYER_WANTED_LEVEL(local_24, local_25);",
+   "0x2DC56A5F41279DAB.ysc.cs:65541  v_0234AF_1 = Native.PLAYER.GET_PLAYER_WANTED_LEVEL(local_13, local_14);"
+  ]
+ },
+ {
+  "wanted": "CLEAR_PLAYER_WANTED_LEVEL",
+  "name": "CLEAR_PLAYER_WANTED_LEVEL",
+  "hash": "0x6D738559B1B46693",
+  "rva": "0x03E83400",
+  "slots": 2,
+  "ret": 0,
+  "layout": "ped ent(2)",
+  "confidence": "high",
+  "calls": 557,
+  "note": "Takes the player ped (2 slots).",
+  "evidence": [
+   "0x0073741BBF863C76.ysc.cs:14217  Native.PLAYER.CLEAR_PLAYER_WANTED_LEVEL(local_3, local_4);",
+   "0x2669F71272246081.ysc.cs:95441  Native.PLAYER.CLEAR_PLAYER_WANTED_LEVEL(local_63, local_64);",
+   "0x6A3D594F689754AF.ysc.cs:81223  Native.PLAYER.CLEAR_PLAYER_WANTED_LEVEL(local_54, local_55);"
+  ]
+ },
+ {
+  "wanted": "SET_MAX_WANTED_LEVEL",
+  "name": "SET_MAX_WANTED_LEVEL",
+  "hash": "0x11DC91E6D75B42D3",
+  "rva": "0x03E90B70",
+  "slots": 1,
+  "ret": 0,
+  "layout": "int(1)",
+  "confidence": "high",
+  "calls": 112,
+  "note": "Literals 0..5 seen (e.g. 4).",
+  "evidence": [
+   "0x015C2A29D83811DA.ysc.cs:13042  Native.PLAYER.SET_MAX_WANTED_LEVEL(4);",
+   "0x462099146A801B58.ysc.cs:76346  Native.PLAYER.SET_MAX_WANTED_LEVEL(5);",
+   "0xB99B21FBAD7423DC.ysc.cs:79446  Native.PLAYER.SET_MAX_WANTED_LEVEL(3);"
+  ]
+ },
+ {
+  "wanted": "SET_POLICE_IGNORE_PLAYER (substitute)",
+  "name": "_SET_DISABLE_PLAYER_WANTED_LEVEL",
+  "hash": "0xC6E004E4798B2EC7",
+  "rva": "0x03E91860",
+  "slots": 3,
+  "ret": 0,
+  "layout": "ped ent(2), bool(1)",
+  "confidence": "medium",
+  "calls": 65,
+  "note": "Guessed name from the decompiler db; called (player ped, 1). With CLEAR_PLAYER_WANTED_LEVEL + SET_MAX_WANTED_LEVEL(0) gives never-wanted.",
+  "evidence": [
+   "0x0CB4AD0F8360F51B.ysc.cs:81799  Native.PLAYER._SET_DISABLE_PLAYER_WANTED_LEVEL(local_0, local_1, 1);",
+   "0x462099146A801B58.ysc.cs:92785  Native.PLAYER._SET_DISABLE_PLAYER_WANTED_LEVEL(v_03B984_0[0], v_03B984_0[1], 1);",
+   "0x83DBE61E46C80942.ysc.cs:57399  Native.PLAYER._SET_DISABLE_PLAYER_WANTED_LEVEL(v_01D8C8_0[0], v_01D8C8_0[1], 1);"
+  ]
+ },
+ {
+  "wanted": "IS_PLAYER_WANTED_LEVEL_GREATER",
+  "name": "IS_PLAYER_WANTED_LEVEL_GREATER",
+  "hash": "0xDBCDB3C91E3F52B3",
+  "rva": "0x03E8C860",
+  "slots": 3,
+  "ret": 1,
+  "layout": "ped ent(2), int(1) -> bool",
+  "confidence": "high",
+  "calls": 87,
+  "note": "Literals 0..4.",
+  "evidence": [
+   "0x4752280DAB1978C7.ysc.cs:2616  v_001320_1 = Native.PLAYER.IS_PLAYER_WANTED_LEVEL_GREATER(v_001316_0[0], v_001316_0[1], 0);",
+   "0xD2601E252151E04B.ysc.cs:79283  v_023622_1 = Native.PLAYER.IS_PLAYER_WANTED_LEVEL_GREATER(v_023618_0[0], v_023618_0[1], 0);",
+   "0xD2601E252151E04B.ysc.cs:1243631  v_264EE7_1 = Native.PLAYER.IS_PLAYER_WANTED_LEVEL_GREATER(v_264EDD_0[0], v_264EDD_0[1], 0);"
+  ]
+ },
+ {
+  "wanted": "RESTORE_PLAYER_STAMINA (substitute)",
+  "name": "_RESTORE_PED_STAMINA",
+  "hash": "0x76405DE098A97F2F",
+  "rva": "0x04BD54C0",
+  "slots": 3,
+  "ret": 0,
+  "layout": "ped ent(2), float(1)",
+  "confidence": "medium",
+  "calls": 5,
+  "note": "Guessed RDR-style name; ped-based.",
+  "evidence": [
+   "0x072370F89A3E0CF1.ysc.cs:49021  Native.PED._RESTORE_PED_STAMINA(v_01DF79_0[0], v_01DF79_0[1], local_0);",
+   "0x3559C51549C3989D.ysc.cs:68364  Native.PED._RESTORE_PED_STAMINA(v_02B3A7_3[0], v_02B3A7_3[1], 0x42C80000);",
+   "shared.ysc.cs:166638  Native.PED._RESTORE_PED_STAMINA(v_0489E8_0[0], v_0489E8_0[1], 1.0f);"
+  ]
+ },
+ {
+  "wanted": "RESET_PED_STAMINA",
+  "name": "_RESET_PED_STAMINA",
+  "hash": "0x38FC39F2C9AEC500",
+  "rva": "0x04BD51B0",
+  "slots": 2,
+  "ret": 0,
+  "layout": "ped ent(2)",
+  "confidence": "medium",
+  "calls": 45,
+  "note": "Guessed name; 45 calls.",
+  "evidence": [
+   "0x01DEF83E0F656A0F.ysc.cs:7144  Native.PED._RESET_PED_STAMINA(local_0, local_1);",
+   "0x5A0F5200818021F8.ysc.cs:56063  Native.PED._RESET_PED_STAMINA(stack_02187C_0, stack_02187C_1);",
+   "0x98BB36F278C460DC.ysc.cs:34228  Native.PED._RESET_PED_STAMINA(local_22, local_23);"
+  ]
+ },
+ {
+  "wanted": "IS_PLAYER_DEAD",
+  "name": "IS_PLAYER_DEAD",
+  "hash": "0x98670C68D163C034",
+  "rva": "0x04503060",
+  "slots": 1,
+  "ret": 1,
+  "layout": "player(1) -> bool",
+  "confidence": "high",
+  "calls": 11,
+  "note": "",
+  "evidence": [
+   "0x01DEF83E0F656A0F.ysc.cs:12426  v_006E2B_0 = Native.PLAYER.IS_PLAYER_DEAD(local_1);",
+   "0x5064033CA072C00A.ysc.cs:36916  v_017980_0 = Native.PLAYER.IS_PLAYER_DEAD(local_0);",
+   "0x7CCF416188A4BC1F.ysc.cs:789705  v_1A42A9_1 = Native.PLAYER.IS_PLAYER_DEAD(v_1A42A1_0);"
+  ]
+ },
+ {
+  "wanted": "SET_ENTITY_PROOFS",
+  "name": "SET_ENTITY_PROOFS",
+  "hash": "0x9076F4470511F663",
+  "rva": "0x03C14AC0",
+  "slots": 4,
+  "ret": 0,
+  "layout": "entity ent(2), proofs bitmask(1), bool(1)",
+  "confidence": "high",
+  "calls": 607,
+  "note": "Bitmask form (literals 0, 2, 98 ...), not the 8-bool form of the previous game.",
+  "evidence": [
+   "0x01DEF83E0F656A0F.ysc.cs:49460  Native.ENTITY.SET_ENTITY_PROOFS(stack_020E47_0, stack_020E47_1, 2, 0);",
+   "0x4F39E934537044E7.ysc.cs:81099  Native.ENTITY.SET_ENTITY_PROOFS(local_29, local_30, 98, 1);",
+   "0x69986FBDD4EA007D.ysc.cs:70550  Native.ENTITY.SET_ENTITY_PROOFS(local_0, local_1, 0, 0);"
+  ]
+ },
+ {
+  "wanted": "SET_PED_CAN_BE_KNOCKED_OFF_VEHICLE",
+  "name": "SET_PED_CAN_BE_KNOCKED_OFF_VEHICLE",
+  "hash": "0xE4B883B7859ACA96",
+  "rva": "0x04BF8DA0",
+  "slots": 3,
+  "ret": 0,
+  "layout": "ped ent(2), int(1)",
+  "confidence": "high",
+  "calls": 303,
+  "note": "Values 0,1,2 seen (enum).",
+  "evidence": [
+   "0x01DEF83E0F656A0F.ysc.cs:54973  Native.PED.SET_PED_CAN_BE_KNOCKED_OFF_VEHICLE(local_0, local_1, 1);",
+   "0x750E719366B910EA.ysc.cs:10217  Native.PED.SET_PED_CAN_BE_KNOCKED_OFF_VEHICLE(local_0, local_1, 2);",
+   "0xCDDE40BD045A305B.ysc.cs:11015  Native.PED.SET_PED_CAN_BE_KNOCKED_OFF_VEHICLE(v_007446_1[0], v_007446_1[1], 1);"
+  ]
+ },
+ {
+  "wanted": "SET_ENTITY_AS_MISSION_ENTITY",
+  "name": "SET_ENTITY_AS_MISSION_ENTITY",
+  "hash": "0xF7D1A79123E63D77",
+  "rva": "0x03C12F00",
+  "slots": 4,
+  "ret": 0,
+  "layout": "entity ent(2), bool, bool",
+  "confidence": "high",
+  "calls": 1297,
+  "note": "",
+  "evidence": [
+   "0x0073741BBF863C76.ysc.cs:153276  Native.ENTITY.SET_ENTITY_AS_MISSION_ENTITY(local_1, local_2, 1, 1);",
+   "0x11F01CFCA4C9107E.ysc.cs:13982  Native.ENTITY.SET_ENTITY_AS_MISSION_ENTITY(local_3, local_4, 1, 1);",
+   "0x3FA675FA7AEC3F1E.ysc.cs:94927  Native.ENTITY.SET_ENTITY_AS_MISSION_ENTITY(local_5, local_6, 1, 1);"
+  ]
+ },
+ {
+  "wanted": "SET_ENTITY_AS_NO_LONGER_NEEDED",
+  "name": "SET_ENTITY_AS_NO_LONGER_NEEDED",
+  "hash": "0xE9D4698BB68E2D07",
+  "rva": "0x03C13010",
+  "slots": 1,
+  "ret": 0,
+  "layout": "ptr(1) to the 2-slot handle",
+  "confidence": "high",
+  "calls": 19,
+  "note": "Takes the ADDRESS of the handle (Vm.Address(locals,n)).",
+  "evidence": [
+   "0x076E75B43E4AD994.ysc.cs:9789  Native.ENTITY.SET_ENTITY_AS_NO_LONGER_NEEDED(Vm.Address(locals, 9));",
+   "0x3A06D540DBC8183A.ysc.cs:153912  Native.ENTITY.SET_ENTITY_AS_NO_LONGER_NEEDED(Vm.Address(locals, 111));",
+   "0xD2601E252151E04B.ysc.cs:132223  Native.ENTITY.SET_ENTITY_AS_NO_LONGER_NEEDED(byte_offset(p0, 0x138));"
+  ]
+ },
+ {
+  "wanted": "SET_VEHICLE_AS_NO_LONGER_NEEDED",
+  "name": "SET_VEHICLE_AS_NO_LONGER_NEEDED",
+  "hash": "0xBE729DC69D64058B",
+  "rva": "0x03C13060",
+  "slots": 1,
+  "ret": 0,
+  "layout": "ptr(1) to vehicle handle",
+  "confidence": "high",
+  "calls": 197,
+  "note": "",
+  "evidence": [
+   "0x0073741BBF863C76.ysc.cs:13274  Native.ENTITY.SET_VEHICLE_AS_NO_LONGER_NEEDED(Vm.Address(locals, 4));",
+   "0x7AE7FB2EC557394D.ysc.cs:5375  Native.ENTITY.SET_VEHICLE_AS_NO_LONGER_NEEDED(Vm.Address(locals, 2));",
+   "0xD2601E252151E04B.ysc.cs:119801  Native.ENTITY.SET_VEHICLE_AS_NO_LONGER_NEEDED(byte_offset(p0, 0x2C8));"
+  ]
+ },
+ {
+  "wanted": "SET_PED_AS_NO_LONGER_NEEDED",
+  "name": "SET_PED_AS_NO_LONGER_NEEDED",
+  "hash": "0xC9AB631CDA6A22BD",
+  "rva": "0x03C12F70",
+  "slots": 1,
+  "ret": 0,
+  "layout": "ptr(1) to ped handle",
+  "confidence": "high",
+  "calls": 760,
+  "note": "",
+  "evidence": [
+   "0x015C2A29D83811DA.ysc.cs:2114  Native.ENTITY.SET_PED_AS_NO_LONGER_NEEDED(v_001391_2);",
+   "0x462099146A801B58.ysc.cs:31203  Native.ENTITY.SET_PED_AS_NO_LONGER_NEEDED(Vm.Address(locals, 0));",
+   "0x7CCF416188A4BC1F.ysc.cs:601341  Native.ENTITY.SET_PED_AS_NO_LONGER_NEEDED(byte_offset(p0, 0x5C));"
+  ]
+ },
+ {
+  "wanted": "DELETE_ENTITY",
+  "name": "DELETE_ENTITY",
+  "hash": "0x42E65B68B32C7387",
+  "rva": "0x03C06FF0",
+  "slots": 1,
+  "ret": 0,
+  "layout": "ptr(1) to entity handle",
+  "confidence": "high",
+  "calls": 51,
+  "note": "",
+  "evidence": [
+   "0x02C3AF298FB50310.ysc.cs:94098  Native.ENTITY.DELETE_ENTITY(Vm.Address(locals, 5));",
+   "0x749B10952E8DFB45.ysc.cs:108467  Native.ENTITY.DELETE_ENTITY(Vm.Address(locals, 20));",
+   "0xC6BDAE24928E8293.ysc.cs:99129  Native.ENTITY.DELETE_ENTITY(Vm.Address(locals, 27));"
+  ]
+ },
+ {
+  "wanted": "DELETE_VEHICLE",
+  "name": "DELETE_VEHICLE",
+  "hash": "0x73B58F071DF56F62",
+  "rva": "0x04A80530",
+  "slots": 1,
+  "ret": 0,
+  "layout": "ptr(1) to vehicle handle",
+  "confidence": "high",
+  "calls": 235,
+  "note": "",
+  "evidence": [
+   "0x01E6809EA5E9E718.ysc.cs:12479  Native.VEHICLE.DELETE_VEHICLE(Vm.Address(locals, 2));",
+   "0x7AE7FB2EC557394D.ysc.cs:5379  Native.VEHICLE.DELETE_VEHICLE(Vm.Address(locals, 2));",
+   "0xD2601E252151E04B.ysc.cs:1397870  Native.VEHICLE.DELETE_VEHICLE(byte_offset(p0, 0xF8));"
+  ]
+ },
+ {
+  "wanted": "GET_VEHICLE_PED_IS_IN (equivalent)",
+  "name": "GET_VEHICLE_PED_IS_USING",
+  "hash": "0xE5D157829F6B52FE",
+  "rva": "0x04BF5050",
+  "slots": 3,
+  "ret": 2,
+  "layout": "ped ent(2), bool(1) -> vehicle ent(2)",
+  "confidence": "high",
+  "calls": 5404,
+  "note": "5,404 calls; GET_VEHICLE_PED_IS_IN is not present by name.",
+  "evidence": [
+   "0x0073741BBF863C76.ysc.cs:27313  v_00DA75_2 = Native.PED.GET_VEHICLE_PED_IS_USING(local_4, local_5, 0);",
+   "0x050F4D5FBFEF077A.ysc.cs:121673  v_041839_1 = Native.PED.GET_VEHICLE_PED_IS_USING(local_21, local_22, 0);",
+   "0x08406376B91986A4.ysc.cs:57532  v_022C6F_2 = Native.PED.GET_VEHICLE_PED_IS_USING(local_5, local_6, 0);"
+  ]
+ },
+ {
+  "wanted": "IS_PED_IN_ANY_VEHICLE",
+  "name": "IS_PED_IN_ANY_VEHICLE",
+  "hash": "0xE2DA35F466854298",
+  "rva": "0x04BF5E90",
+  "slots": 5,
+  "ret": 1,
+  "layout": "ped ent(2), bool, bool, bool -> bool",
+  "confidence": "high",
+  "calls": 4812,
+  "note": "3 trailing flags (0,0,1 typical).",
+  "evidence": [
+   "0x0073741BBF863C76.ysc.cs:34329  v_0120FF_1 = Native.PED.IS_PED_IN_ANY_VEHICLE(v_0120F7_0[0], v_0120F7_0[1], 0, 0, 1);",
+   "0x05E492C082819AFC.ysc.cs:56351  v_01EB68_1 = Native.PED.IS_PED_IN_ANY_VEHICLE(v_01EB5A_0[0], v_01EB5A_0[1], 0, 0, 1);",
+   "0x133C70CF5EB8049E.ysc.cs:44759  v_017909_0 = Native.PED.IS_PED_IN_ANY_VEHICLE(p1, p2, 1, 0, 1);"
+  ]
+ },
+ {
+  "wanted": "SET_PED_INTO_VEHICLE",
+  "name": "SET_PED_INTO_VEHICLE",
+  "hash": "0x61E3F9C208A4F29D",
+  "rva": "0x04BF8EA0",
+  "slots": 5,
+  "ret": 0,
+  "layout": "ped ent(2), vehicle ent(2), seat(1)",
+  "confidence": "high",
+  "calls": 1961,
+  "note": "seat -1 = driver.",
+  "evidence": [
+   "0x0073741BBF863C76.ysc.cs:106797  Native.PED.SET_PED_INTO_VEHICLE(v_03EAA0_0[0], v_03EAA0_0[1], v_03EAAE_1[0], v_03EAAE_1[1], (-1));",
+   "0x15236279DF070F3A.ysc.cs:7084  Native.PED.SET_PED_INTO_VEHICLE(v_003C76_11[0], v_003C76_11[1], local_2, local_3, (-1));",
+   "0x3559C51549C3989D.ysc.cs:14986  Native.PED.SET_PED_INTO_VEHICLE(local_8, local_9, local_0, local_1, 0);"
+  ]
+ },
+ {
+  "wanted": "TASK_WARP_PED_INTO_VEHICLE",
+  "name": "TASK_WARP_PED_INTO_VEHICLE",
+  "hash": "0xEE3A097B6582F6EB",
+  "rva": "0x04BFA240",
+  "slots": 5,
+  "ret": 0,
+  "layout": "ped ent(2), vehicle ent(2), seat(1)",
+  "confidence": "high",
+  "calls": 468,
+  "note": "",
+  "evidence": [
+   "0x0073741BBF863C76.ysc.cs:90116  Native.TASK.TASK_WARP_PED_INTO_VEHICLE(v_034AA8_0, v_034AA8_1, v_034AA8_2[0], v_034AA8_2[1], (-1));",
+   "0x48AF302FD6704F69.ysc.cs:1367  Native.TASK.TASK_WARP_PED_INTO_VEHICLE(local_7, local_8, local_9, local_10, 0);",
+   "0x9B3EB433F988688C.ysc.cs:53822  Native.TASK.TASK_WARP_PED_INTO_VEHICLE(v_01A09D_1[0], v_01A09D_1[1], v_01A0AB_2[0], v_01A0AB_2[1], (-1));"
+  ]
+ },
+ {
+  "wanted": "GET_ENTITY_MODEL",
+  "name": "GET_ENTITY_MODEL",
+  "hash": "0x6DEF2C9A2589560C",
+  "rva": "0x03C0A460",
+  "slots": 2,
+  "ret": 1,
+  "layout": "entity ent(2) -> model (1 slot, 64-bit hash)",
+  "confidence": "high",
+  "calls": 3265,
+  "note": "Models are 64-bit hashes (e.g. 0xB63445F9AC41BF1A), not 32-bit joaat.",
+  "evidence": [
+   "0x0073741BBF863C76.ysc.cs:4972  v_002640_2 = Native.ENTITY.GET_ENTITY_MODEL(local_0, local_1);",
+   "0x19169F089962302F.ysc.cs:30772  v_00D2E2_0 = Native.ENTITY.GET_ENTITY_MODEL(local_0, local_1);",
+   "0x31D291F6C9B3A0EF.ysc.cs:10731  v_005CBB_3 = Native.ENTITY.GET_ENTITY_MODEL(local_9, local_10);"
+  ]
+ },
+ {
+  "wanted": "IS_MODEL_VALID",
+  "name": "IS_MODEL_VALID",
+  "hash": "0xF848F103C6D37271",
+  "rva": "0x0445F9B0",
+  "slots": 1,
+  "ret": 1,
+  "layout": "model(1, u64)",
+  "confidence": "high",
+  "calls": 16,
+  "note": "",
+  "evidence": [
+   "0x947D998BD81F7AC1.ysc.cs:1024756  v_1F9897_2 = Native.STREAMING.IS_MODEL_VALID(v_1F9890_1[0]);",
+   "0xED879E82B50285AA.ysc.cs:496162  v_115536_1 = Native.STREAMING.IS_MODEL_VALID(v_11552F_0[0]);",
+   "shared.ysc.cs:629970  v_117021_2 = Native.STREAMING.IS_MODEL_VALID(v_11701A_1[0]);"
+  ]
+ },
+ {
+  "wanted": "REQUEST_MODEL",
+  "name": "REQUEST_MODEL",
+  "hash": "0x9DB903CF05D701C5",
+  "rva": "0x04461060",
+  "slots": 2,
+  "ret": 0,
+  "layout": "model(1, u64), bool(1)",
+  "confidence": "high",
+  "calls": 42,
+  "note": "",
+  "evidence": [
+   "0x050F4D5FBFEF077A.ysc.cs:112980  Native.STREAMING.REQUEST_MODEL(v_03C82F_0[0], 0);",
+   "0x98A2A4894E69485B.ysc.cs:16176  Native.STREAMING.REQUEST_MODEL(v_009475_0[0], local_1);",
+   "0xCB466D0841607AEC.ysc.cs:123376  Native.STREAMING.REQUEST_MODEL(v_039D7B_2[0], 0);"
+  ]
+ },
+ {
+  "wanted": "HAS_MODEL_LOADED",
+  "name": "HAS_MODEL_LOADED",
+  "hash": "0x622A2E49ED7C4747",
+  "rva": "0x044695E0",
+  "slots": 1,
+  "ret": 1,
+  "layout": "model(1, u64) -> bool",
+  "confidence": "high",
+  "calls": 33,
+  "note": "",
+  "evidence": [
+   "0x1EEC9E6A38E4931E.ysc.cs:4363  v_002728_4 = Native.STREAMING.HAS_MODEL_LOADED(v_002721_3[0]);",
+   "0x98A2A4894E69485B.ysc.cs:16460  v_0096F6_1 = Native.STREAMING.HAS_MODEL_LOADED(v_0096EF_0[0]);",
+   "0xD2601E252151E04B.ysc.cs:1259850  v_26D167_5 = Native.STREAMING.HAS_MODEL_LOADED(v_26D160_4[0]);"
+  ]
+ },
+ {
+  "wanted": "SET_MODEL_AS_NO_LONGER_NEEDED",
+  "name": "SET_MODEL_AS_NO_LONGER_NEEDED",
+  "hash": "0xD742B065B5269106",
+  "rva": "0x04460770",
+  "slots": 1,
+  "ret": 0,
+  "layout": "model(1, u64)",
+  "confidence": "high",
+  "calls": 47,
+  "note": "",
+  "evidence": [
+   "0x7CCF416188A4BC1F.ysc.cs:84990  Native.STREAMING.SET_MODEL_AS_NO_LONGER_NEEDED(v_02CC20_0[0]);",
+   "0xA7817A59108476F1.ysc.cs:278334  Native.STREAMING.SET_MODEL_AS_NO_LONGER_NEEDED(v_08B1D3_0[0]);",
+   "native.ysc.cs:33379  Native.STREAMING.SET_MODEL_AS_NO_LONGER_NEEDED(v_00DA08_0[0]);"
+  ]
+ },
+ {
+  "wanted": "CREATE_PED (what scripts use instead)",
+  "name": "_CREATE_PERSISTENT_CHARACTER",
+  "hash": "0x9A7C26AEB0891C98",
+  "rva": "0x04BC9120",
+  "slots": 1,
+  "ret": 2,
+  "layout": "perschar def hash(1, u32) -> perschar ent(2)",
+  "confidence": "medium",
+  "calls": 1411,
+  "note": "Scripts create characters from a definition hash, then _FORCE_SPAWN_PERSCHAR(perschar) -> ped. Not a model-based CREATE_PED.",
+  "evidence": [
+   "0x0646F1BCAA83A4DC.ysc.cs:150856  v_05BFA2_0 = Native.PERSCHAR._CREATE_PERSISTENT_CHARACTER(0x4174F038);",
+   "0x0D4035059197812E.ysc.cs:5600  v_002E7F_0 = Native.PERSCHAR._CREATE_PERSISTENT_CHARACTER(local_0);",
+   "0x5EA52A64DB107EB6.ysc.cs:7028  v_00447A_0 = Native.PERSCHAR._CREATE_PERSISTENT_CHARACTER(local_16);"
+  ]
+ },
+ {
+  "wanted": "(spawn perschar)",
+  "name": "_FORCE_SPAWN_PERSCHAR",
+  "hash": "0x88668B8DF3523C56",
+  "rva": "0x04BCA310",
+  "slots": 2,
+  "ret": 2,
+  "layout": "perschar ent(2) -> ped ent(2)",
+  "confidence": "medium",
+  "calls": 66,
+  "note": "",
+  "evidence": [
+   "0x0CB4AD0F8360F51B.ysc.cs:25214  v_00B972_1 = Native.PERSCHAR._FORCE_SPAWN_PERSCHAR(v_00B96E_0[0], v_00B96E_0[1]);",
+   "0x6E7119D7F1831018.ysc.cs:30566  v_00FC31_0 = Native.PERSCHAR._FORCE_SPAWN_PERSCHAR(stack_00FC31_0, stack_00FC31_1);",
+   "0xD2601E252151E04B.ysc.cs:1015989  v_1D94FF_2 = Native.PERSCHAR._FORCE_SPAWN_PERSCHAR(v_1D94FB_1[0], v_1D94FB_1[1]);"
+  ]
+ },
+ {
+  "wanted": "GIVE_WEAPON_TO_PED",
+  "name": "_0xF6B90B9A3B4F8493",
+  "hash": "0xF6B90B9A3B4F8493",
+  "rva": "0x04A87F20",
+  "slots": 10,
+  "ret": 1,
+  "layout": "ped ent(2), params struct 48 B (6 slots; +0x10 weapon hash, +0x18 1, +0x1C -1, +0x24 hash, +0x28 bool), ctx u64(1), callsite id(1) -> 1",
+  "confidence": "medium",
+  "calls": 231,
+  "note": "Sorts right after GIVE_WEAPON_COLLECTION_TO_PED, where GIVE_WEAPON_TO_PED sorts; 231 calls; struct carries a weapon hash. Trailing (u64 from the script object, small constant) is the async-native context pattern. Needs an in-game test.",
+  "evidence": [
+   "0x01DEF83E0F656A0F.ysc.cs:2859  v_0019A0_0 = Native._0xF6B90B9A3B4F8493(local_6, local_7, local_9, local_10, local_11, local_12, local_13, local_14, load_u64(p0, 0x20), 4.4458E-41f);",
+   "0x5F454671FB674EC9.ysc.cs:41570  v_019179_1 = Native._0xF6B90B9A3B4F8493(v_019169_0[0], v_019169_0[1], local_0, local_1, local_2, local_3, local_4, local_5, p1, 4.4469E-41f);",
+   "0xAF5AB3B55709F291.ysc.cs:3279  v_001C9E_1 = Native._0xF6B90B9A3B4F8493(v_001C8E_0[0], v_001C8E_0[1], local_0, local_1, local_2, local_3, local_4, local_5, p1, 4.449E-41f);"
+  ]
+ },
+ {
+  "wanted": "GIVE_WEAPON_COLLECTION_TO_PED",
+  "name": "_GIVE_WEAPON_COLLECTION_TO_PED",
+  "hash": "0x338DA2FB7665FB50",
+  "rva": "0x04A87EA0",
+  "slots": 4,
+  "ret": 0,
+  "layout": "ped ent(2), collection hash(1), reason hash(1, 0x066532DD typical)",
+  "confidence": "medium",
+  "calls": 610,
+  "note": "Guessed name; 610 calls; gives a loadout.",
+  "evidence": [
+   "0x01DEF83E0F656A0F.ysc.cs:55007  Native.WEAPON._GIVE_WEAPON_COLLECTION_TO_PED(local_0, local_1, 0xFFFFFFFFC9FBFFD8, 0x66532DD);",
+   "0x462099146A801B58.ysc.cs:8697  Native.WEAPON._GIVE_WEAPON_COLLECTION_TO_PED(local_0, local_1, 0xFFFFFFFFAFEF2A99, 0x66532DD);",
+   "0x8BAEDA947BA19E92.ysc.cs:15015  Native.WEAPON._GIVE_WEAPON_COLLECTION_TO_PED(local_0, local_1, 0xFFFFFFFF9E848558, 0x66532DD);"
+  ]
+ },
+ {
+  "wanted": "SET_VEHICLE_FIXED",
+  "name": "SET_VEHICLE_FIXED",
+  "hash": "0x562E51A9867EED7D",
+  "rva": "0x04A93300",
+  "slots": 2,
+  "ret": 0,
+  "layout": "vehicle ent(2)",
+  "confidence": "high",
+  "calls": 44,
+  "note": "",
+  "evidence": [
+   "0x072370F89A3E0CF1.ysc.cs:107923  Native.VEHICLE.SET_VEHICLE_FIXED(v_041BF3_2[0], v_041BF3_2[1]);",
+   "0x96FAE5BE63A12676.ysc.cs:187697  Native.VEHICLE.SET_VEHICLE_FIXED(v_06A1DC_0[0], v_06A1DC_0[1]);",
+   "0xB99B21FBAD7423DC.ysc.cs:105381  Native.VEHICLE.SET_VEHICLE_FIXED(v_0426C2_17[0], v_0426C2_17[1]);"
+  ]
+ },
+ {
+  "wanted": "SET_VEHICLE_DIRT_LEVEL",
+  "name": "SET_VEHICLE_DIRT_LEVEL",
+  "hash": "0x116EA2F58A73CB9F",
+  "rva": "0x04A92AA0",
+  "slots": 3,
+  "ret": 0,
+  "layout": "vehicle ent(2), float(1)",
+  "confidence": "high",
+  "calls": 64,
+  "note": "0x3F000000 = 0.5.",
+  "evidence": [
+   "0x01DEF83E0F656A0F.ysc.cs:71839  Native.VEHICLE.SET_VEHICLE_DIRT_LEVEL(local_0, local_1, 0x3F000000);",
+   "0x750E719366B910EA.ysc.cs:7008  Native.VEHICLE.SET_VEHICLE_DIRT_LEVEL(local_0, local_1, 1.0f);",
+   "0xAF5AB3B55709F291.ysc.cs:19877  Native.VEHICLE.SET_VEHICLE_DIRT_LEVEL(local_0, local_1, 1.0f);"
+  ]
+ },
+ {
+  "wanted": "SET_VEHICLE_FORWARD_SPEED",
+  "name": "SET_VEHICLE_FORWARD_SPEED",
+  "hash": "0x60ED09180606D50B",
+  "rva": "0x04A933C0",
+  "slots": 4,
+  "ret": 0,
+  "layout": "vehicle ent(2), float speed(1), int(1)",
+  "confidence": "high",
+  "calls": 555,
+  "note": "0x41700000 = 15.0; extra trailing arg (0).",
+  "evidence": [
+   "0x0073741BBF863C76.ysc.cs:113746  Native.VEHICLE.SET_VEHICLE_FORWARD_SPEED(v_042B36_3[0], v_042B36_3[1], 0x41700000, 0);",
+   "0x4281E367F697460E.ysc.cs:24369  Native.VEHICLE.SET_VEHICLE_FORWARD_SPEED(v_00F6EF_0[0], v_00F6EF_0[1], 0x41700000, 0);",
+   "0x9636C2A9A3CA8011.ysc.cs:63447  Native.VEHICLE.SET_VEHICLE_FORWARD_SPEED(v_025A03_0, v_025A03_1, ((as_f32(v_025A03_2) - as_f32(1.0f))), 0);"
+  ]
+ },
+ {
+  "wanted": "SET_VEHICLE_TYRES_CAN_BURST",
+  "name": "SET_VEHICLE_TYRES_CAN_BURST",
+  "hash": "0xCAEF901A142F5B16",
+  "rva": "0x04A94D40",
+  "slots": 3,
+  "ret": 0,
+  "layout": "vehicle ent(2), bool",
+  "confidence": "high",
+  "calls": 204,
+  "note": "",
+  "evidence": [
+   "0x0073741BBF863C76.ysc.cs:138471  Native.VEHICLE.SET_VEHICLE_TYRES_CAN_BURST(v_0532AD_9[0], v_0532AD_9[1], 0);",
+   "0x86188C8A0486CDBB.ysc.cs:37212  Native.VEHICLE.SET_VEHICLE_TYRES_CAN_BURST(local_0, local_1, 0);",
+   "0xB99B21FBAD7423DC.ysc.cs:26806  Native.VEHICLE.SET_VEHICLE_TYRES_CAN_BURST(v_00F313_0[0], v_00F313_0[1], 0);"
+  ]
+ },
+ {
+  "wanted": "SET_VEHICLE_CAN_BE_VISIBLY_DAMAGED",
+  "name": "SET_VEHICLE_CAN_BE_VISIBLY_DAMAGED",
+  "hash": "0x17EEABE3B407ECE5",
+  "rva": "0x04A92270",
+  "slots": 3,
+  "ret": 0,
+  "layout": "vehicle ent(2), bool",
+  "confidence": "high",
+  "calls": 52,
+  "note": "",
+  "evidence": [
+   "0x01DEF83E0F656A0F.ysc.cs:55864  Native.VEHICLE.SET_VEHICLE_CAN_BE_VISIBLY_DAMAGED(local_0, local_1, 1);",
+   "0x0DC5CFBFA0C6288D.ysc.cs:138950  Native.VEHICLE.SET_VEHICLE_CAN_BE_VISIBLY_DAMAGED(local_0, local_1, 1);",
+   "0x636746FD041CBD7B.ysc.cs:7999  Native.VEHICLE.SET_VEHICLE_CAN_BE_VISIBLY_DAMAGED(local_0, local_1, 0);"
+  ]
+ },
+ {
+  "wanted": "SET_VEHICLE_ENGINE_ON",
+  "name": "SET_VEHICLE_ENGINE_ON",
+  "hash": "0x3465D18749B305EB",
+  "rva": "0x04A93160",
+  "slots": 5,
+  "ret": 0,
+  "layout": "vehicle ent(2), bool, bool, bool",
+  "confidence": "high",
+  "calls": 1474,
+  "note": "",
+  "evidence": [
+   "0x0073741BBF863C76.ysc.cs:31157  Native.VEHICLE.SET_VEHICLE_ENGINE_ON(local_0, local_1, 0, 1, 1);",
+   "0x0DC5CFBFA0C6288D.ysc.cs:138947  Native.VEHICLE.SET_VEHICLE_ENGINE_ON(local_0, local_1, 1, 1, 0);",
+   "0x2669F71272246081.ysc.cs:14046  Native.VEHICLE.SET_VEHICLE_ENGINE_ON(v_0083CC_1[0], v_0083CC_1[1], 0, 1, 0);"
+  ]
+ },
+ {
+  "wanted": "SET_VEHICLE_ENGINE_HEALTH",
+  "name": "SET_VEHICLE_ENGINE_HEALTH",
+  "hash": "0x74B9AB107423A466",
+  "rva": "0x04A93100",
+  "slots": 3,
+  "ret": 0,
+  "layout": "vehicle ent(2), float",
+  "confidence": "high",
+  "calls": 143,
+  "note": "",
+  "evidence": [
+   "0x01DEF83E0F656A0F.ysc.cs:12744  Native.VEHICLE.SET_VEHICLE_ENGINE_HEALTH(local_0, local_1, load_i32(p0, 0xA0));",
+   "0x473489E898504D8B.ysc.cs:169276  Native.VEHICLE.SET_VEHICLE_ENGINE_HEALTH(v_0640B8_9[0], v_0640B8_9[1], 0x3F666666);",
+   "0xA9E16AF0B68CE36E.ysc.cs:54452  Native.VEHICLE.SET_VEHICLE_ENGINE_HEALTH(v_0243EA_2[0], v_0243EA_2[1], 1.0f);"
+  ]
+ },
+ {
+  "wanted": "SET_VEHICLE_BODY_HEALTH",
+  "name": "SET_VEHICLE_BODY_HEALTH",
+  "hash": "0x0D73985FAA33551B",
+  "rva": "0x04A91FD0",
+  "slots": 3,
+  "ret": 0,
+  "layout": "vehicle ent(2), float",
+  "confidence": "high",
+  "calls": 19,
+  "note": "",
+  "evidence": [
+   "0x050F4D5FBFEF077A.ysc.cs:39336  Native.VEHICLE.SET_VEHICLE_BODY_HEALTH(p1, p2, 1.0f);",
+   "0x749B10952E8DFB45.ysc.cs:10004  Native.VEHICLE.SET_VEHICLE_BODY_HEALTH(v_005735_1[0], v_005735_1[1], 0x42C80000);",
+   "0xA84EF363449EA33F.ysc.cs:15149  Native.VEHICLE.SET_VEHICLE_BODY_HEALTH(v_0080FC_1[0], v_0080FC_1[1], 0);"
+  ]
+ },
+ {
+  "wanted": "SET_VEHICLE_STRONG",
+  "name": "SET_VEHICLE_STRONG",
+  "hash": "0x36077FC254CEAAEA",
+  "rva": "0x04A949C0",
+  "slots": 3,
+  "ret": 0,
+  "layout": "vehicle ent(2), bool",
+  "confidence": "high",
+  "calls": 346,
+  "note": "",
+  "evidence": [
+   "0x01DEF83E0F656A0F.ysc.cs:114316  Native.VEHICLE.SET_VEHICLE_STRONG(v_045F4B_0[0], v_045F4B_0[1], 1);",
+   "0x7EFB7148894C4B30.ysc.cs:160642  Native.VEHICLE.SET_VEHICLE_STRONG(v_05382A_13[0], v_05382A_13[1], 1);",
+   "0xA9E16AF0B68CE36E.ysc.cs:11833  Native.VEHICLE.SET_VEHICLE_STRONG(local_0, local_1, 1);"
+  ]
+ },
+ {
+  "wanted": "SET_VEHICLE_DOORS_LOCKED",
+  "name": "SET_VEHICLE_DOORS_LOCKED",
+  "hash": "0xF8A2AA2669087595",
+  "rva": "0x04A92FE0",
+  "slots": 3,
+  "ret": 0,
+  "layout": "vehicle ent(2), int lock state",
+  "confidence": "high",
+  "calls": 946,
+  "note": "",
+  "evidence": [
+   "0x0073741BBF863C76.ysc.cs:31249  Native.VEHICLE.SET_VEHICLE_DOORS_LOCKED(local_0, local_1, 2);",
+   "0x255EC809E3D5D566.ysc.cs:23868  Native.VEHICLE.SET_VEHICLE_DOORS_LOCKED(v_00DDD3_0[0], v_00DDD3_0[1], 1);",
+   "0x462099146A801B58.ysc.cs:95050  Native.VEHICLE.SET_VEHICLE_DOORS_LOCKED(v_03D2F0_6[0], v_03D2F0_6[1], 1);"
+  ]
+ },
+ {
+  "wanted": "MODIFY_VEHICLE_TOP_SPEED",
+  "name": "MODIFY_VEHICLE_TOP_SPEED",
+  "hash": "0x8B353295CA526C73",
+  "rva": "0x04A8BE20",
+  "slots": 3,
+  "ret": 0,
+  "layout": "vehicle ent(2), float",
+  "confidence": "high",
+  "calls": 200,
+  "note": "",
+  "evidence": [
+   "0x0646F1BCAA83A4DC.ysc.cs:21347  Native.VEHICLE.MODIFY_VEHICLE_TOP_SPEED(local_0, local_1, 0x42DC0000);",
+   "0x676AE1262661D6BC.ysc.cs:99249  Native.VEHICLE.MODIFY_VEHICLE_TOP_SPEED(v_0387E5_0[0], v_0387E5_0[1], 0);",
+   "0xA59181FFDB0364A6.ysc.cs:678598  Native.VEHICLE.MODIFY_VEHICLE_TOP_SPEED(v_1A4067_8[0], v_1A4067_8[1], 0x43FA0000);"
+  ]
+ },
+ {
+  "wanted": "EXPLODE_VEHICLE",
+  "name": "EXPLODE_VEHICLE",
+  "hash": "0x13A896288A231261",
+  "rva": "0x04A81600",
+  "slots": 6,
+  "ret": 0,
+  "layout": "vehicle ent(2), bool, bool, culprit entity ent(2)",
+  "confidence": "high",
+  "calls": 93,
+  "note": "",
+  "evidence": [
+   "0x01E6809EA5E9E718.ysc.cs:10996  Native.VEHICLE.EXPLODE_VEHICLE(v_007ED4_4, v_007ED4_5, 1, 0, local_45, local_46);",
+   "0x960587C486AD4437.ysc.cs:153999  Native.VEHICLE.EXPLODE_VEHICLE(v_0632AF_2, v_0632AF_3, 1, 1, local_34, local_35);",
+   "0xB27420D7168C6FF5.ysc.cs:9302  Native.VEHICLE.EXPLODE_VEHICLE(v_005ADA_0, v_005ADA_1, 1, 0, local_14, local_15);"
+  ]
+ },
+ {
+  "wanted": "SET_ENTITY_VELOCITY",
+  "name": "SET_ENTITY_VELOCITY",
+  "hash": "0x91692E90E3664484",
+  "rva": "0x03C14F10",
+  "slots": 4,
+  "ret": 0,
+  "layout": "entity ent(2), vec(2: slot0=x|y<<32, slot1=z|pad, f32 bits)",
+  "confidence": "high",
+  "calls": 73,
+  "note": "Velocity is one packed vector (2 slots), not 3 floats.",
+  "evidence": [
+   "0x0646F1BCAA83A4DC.ysc.cs:3605  Native.ENTITY.SET_ENTITY_VELOCITY(v_001CEF_1[0], v_001CEF_1[1], v_001D65_8[0], v_001D65_8[1]);",
+   "0x5A0F5200818021F8.ysc.cs:3598  Native.ENTITY.SET_ENTITY_VELOCITY(local_5, local_6, v_001B64_0[0], v_001B64_0[1]);",
+   "0xC56DC9BE26F556B5.ysc.cs:44392  Native.ENTITY.SET_ENTITY_VELOCITY(v_017B0F_7[0], v_017B0F_7[1], local_38, local_39);"
+  ]
+ },
+ {
+  "wanted": "GET_ENTITY_SPEED",
+  "name": "GET_ENTITY_SPEED",
+  "hash": "0x5ACC207E04945AEF",
+  "rva": "0x03C0A900",
+  "slots": 2,
+  "ret": 1,
+  "layout": "entity ent(2) -> float",
+  "confidence": "high",
+  "calls": 1580,
+  "note": "",
+  "evidence": [
+   "0x0073741BBF863C76.ysc.cs:37447  v_013C3D_1 = Native.ENTITY.GET_ENTITY_SPEED(v_013C35_0[0], v_013C35_0[1]);",
+   "0x23EB42804F0887FA.ysc.cs:309103  v_0996E6_3 = Native.ENTITY.GET_ENTITY_SPEED(v_0996DE_2[0], v_0996DE_2[1]);",
+   "0x43CF9CAFC116AF7B.ysc.cs:25190  v_00B8B1_1 = Native.ENTITY.GET_ENTITY_SPEED(v_00B8A9_0[0], v_00B8A9_0[1]);"
+  ]
+ },
+ {
+  "wanted": "SET_PED_INFINITE_AMMO_CLIP",
+  "name": "_SET_PED_INFINITE_AMMO_CLIP",
+  "hash": "0x494358BE0455E1F9",
+  "rva": "0x04A90C30",
+  "slots": 3,
+  "ret": 0,
+  "layout": "ped ent(2), bool",
+  "confidence": "medium",
+  "calls": 75,
+  "note": "Guessed name from the decompiler db; 75 calls with 0/1.",
+  "evidence": [
+   "0x0646F1BCAA83A4DC.ysc.cs:33787  Native.WEAPON._SET_PED_INFINITE_AMMO_CLIP(p1, p2, 0);",
+   "0x69B5F3FBB0807F99.ysc.cs:113081  Native.WEAPON._SET_PED_INFINITE_AMMO_CLIP(v_039EC4_0[0], v_039EC4_0[1], 0);",
+   "0xB27420D7168C6FF5.ysc.cs:44797  Native.WEAPON._SET_PED_INFINITE_AMMO_CLIP(local_4, local_5, 1);"
+  ]
+ },
+ {
+  "wanted": "SET_PED_AMMO (equivalent)",
+  "name": "SET_PED_AMMO_BY_TYPE",
+  "hash": "0xEE189281A02E1E0F",
+  "rva": "0x04A90910",
+  "slots": 5,
+  "ret": 0,
+  "layout": "ped ent(2), ammo type hash(1), amount(1), reason hash(1)",
+  "confidence": "high",
+  "calls": 412,
+  "note": "Ammo hashes are joaat AMMO_* (AMMO_PISTOL 0x743D4F54 etc., confirmed). Reason 0x4EB1D11A in 377/412 calls.",
+  "evidence": [
+   "0x0073741BBF863C76.ysc.cs:162198  Native.WEAPON.SET_PED_AMMO_BY_TYPE(v_0637BC_0[0], v_0637BC_0[1], 0xFFFFFFFF90083D3B, 1, 0x4EB1D11A);",
+   "0x960587C486AD4437.ysc.cs:160717  Native.WEAPON.SET_PED_AMMO_BY_TYPE(v_06795A_6[0], v_06795A_6[1], 0x6AA1343F, ((as_i32(v_067976_8) + as_i32(p1))), 0x4EB1D11A);",
+   "0xB99B21FBAD7423DC.ysc.cs:111688  Native.WEAPON.SET_PED_AMMO_BY_TYPE(v_046214_0[0], v_046214_0[1], 0xFFFFFFFF90083D3B, 60, 0x4EB1D11A);"
+  ]
+ },
+ {
+  "wanted": "GET_PED_AMMO_BY_TYPE",
+  "name": "GET_PED_AMMO_BY_TYPE",
+  "hash": "0xAA86B93EC62DDFCE",
+  "rva": "0x04A84F50",
+  "slots": 3,
+  "ret": 1,
+  "layout": "ped ent(2), ammo type hash -> int",
+  "confidence": "high",
+  "calls": 357,
+  "note": "",
+  "evidence": [
+   "0x0073741BBF863C76.ysc.cs:162187  v_0637B1_7 = Native.WEAPON.GET_PED_AMMO_BY_TYPE(v_0637A3_6[0], v_0637A3_6[1], 0xFFFFFFFF90083D3B);",
+   "0x96FAE5BE63A12676.ysc.cs:195969  v_06F3F9_1 = Native.WEAPON.GET_PED_AMMO_BY_TYPE(local_92, local_93, local_95);",
+   "0xC5DD21CB36077938.ysc.cs:54614  v_0225AA_3 = Native.WEAPON.GET_PED_AMMO_BY_TYPE(v_02259C_2[0], v_02259C_2[1], 0x743D4F54);"
+  ]
+ },
+ {
+  "wanted": "REMOVE_ALL_PED_AMMO",
+  "name": "_REMOVE_ALL_PED_AMMO",
+  "hash": "0x14344DEBE47C3F21",
+  "rva": "0x04A8CD80",
+  "slots": 2,
+  "ret": 0,
+  "layout": "ped ent(2)",
+  "confidence": "medium",
+  "calls": 15,
+  "note": "Guessed name; 15 calls.",
+  "evidence": [
+   "0x606E4CDE42AF22B3.ysc.cs:91886  Native.WEAPON._REMOVE_ALL_PED_AMMO(v_02D56E_2[0], v_02D56E_2[1]);",
+   "0x9D35585ACC87EB83.ysc.cs:1733  Native.WEAPON._REMOVE_ALL_PED_AMMO(v_000F65_3[0], v_000F65_3[1]);",
+   "0xD3D2DC2826A6703E.ysc.cs:3857  Native.WEAPON._REMOVE_ALL_PED_AMMO(v_001E9C_10[0], v_001E9C_10[1]);"
+  ]
+ },
+ {
+  "wanted": "GET_SELECTED_PED_WEAPON (equivalent)",
+  "name": "GET_CURRENT_PED_WEAPON",
+  "hash": "0x465FE2ABC5781BB4",
+  "rva": "0x04A82950",
+  "slots": 5,
+  "ret": 1,
+  "layout": "ped ent(2), out weaponHash ptr(1), int(1), bool(1) -> bool",
+  "confidence": "high",
+  "calls": 1387,
+  "note": "Out-param pointer form.",
+  "evidence": [
+   "0x0073741BBF863C76.ysc.cs:163124  v_064207_1 = Native.WEAPON.GET_CURRENT_PED_WEAPON(v_0641F5_0[0], v_0641F5_0[1], byte_offset(p1, 0x2EC), 0, 1);",
+   "0x2EF967F2ED888B0F.ysc.cs:13632  v_00746E_1 = Native.WEAPON.GET_CURRENT_PED_WEAPON(v_00745F_0[0], v_00745F_0[1], Vm.Address(locals, 0), 0, 0);",
+   "0x4B964E7CC9E02659.ysc.cs:37452  v_016DD0_1 = Native.WEAPON.GET_CURRENT_PED_WEAPON(v_016DC1_0[0], v_016DC1_0[1], Vm.Address(locals, 75), 0, 0);"
+  ]
+ },
+ {
+  "wanted": "SET_CURRENT_PED_WEAPON",
+  "name": "SET_CURRENT_PED_WEAPON",
+  "hash": "0xAB6883F352096D4D",
+  "rva": "0x04A8ECA0",
+  "slots": 8,
+  "ret": 0,
+  "layout": "ped ent(2), weapon hash(1), bool, int, int, int, int (always 4)",
+  "confidence": "high",
+  "calls": 1819,
+  "note": "Weapon hash literals print as floats in the decompiler; use the raw u32 bits.",
+  "evidence": [
+   "0x0073741BBF863C76.ysc.cs:100198  Native.WEAPON.SET_CURRENT_PED_WEAPON(v_03A953_0, v_03A953_1, v_03A953_2, 0, 0, 0, 0, 4);",
+   "0x241F59A792961DBF.ysc.cs:63549  Native.WEAPON.SET_CURRENT_PED_WEAPON(v_020EF2_0[0], v_020EF2_0[1], 1.0806457E+15f, 0f, 0f, 0f, 0, 4);",
+   "0x473489E898504D8B.ysc.cs:102649  Native.WEAPON.SET_CURRENT_PED_WEAPON(v_03AFA1_5, v_03AFA1_6, v_03AFA1_7, 0, 0, 0, 0, 4);"
+  ]
+ },
+ {
+  "wanted": "HAS_PED_GOT_WEAPON",
+  "name": "HAS_PED_GOT_WEAPON",
+  "hash": "0x770BD74372134FD0",
+  "rva": "0x04A881D0",
+  "slots": 5,
+  "ret": 1,
+  "layout": "ped ent(2), weapon hash, -1, bool -> bool",
+  "confidence": "high",
+  "calls": 324,
+  "note": "",
+  "evidence": [
+   "0x01DEF83E0F656A0F.ysc.cs:18552  v_00A175_1 = Native.WEAPON.HAS_PED_GOT_WEAPON(local_44, local_45, 0xFFFFFFFFA856495A, (-1), 0);",
+   "0x7CCF416188A4BC1F.ysc.cs:733350  v_185A04_1 = Native.WEAPON.HAS_PED_GOT_WEAPON(v_1859EE_0[0], v_1859EE_0[1], 0x208AC5F, (-1), 0);",
+   "0xA59181FFDB0364A6.ysc.cs:861433  v_21731D_0 = Native.WEAPON.HAS_PED_GOT_WEAPON(local_0, local_1, 0xFFFFFFFF9B877501, (-1), 0);"
+  ]
+ },
+ {
+  "wanted": "SET_WEATHER_TYPE (covers _NOW / _NOW_PERSIST / _OVERTIME)",
+  "name": "SET_WEATHER_TYPE",
+  "hash": "0x01F6A4A5A6E8B0E5",
+  "rva": "0x03E920D0",
+  "slots": 7,
+  "ret": 0,
+  "layout": "weather hash(1), bool, bool, bool, transition seconds f32(1), bool, bool",
+  "confidence": "high",
+  "calls": 89,
+  "note": "SUNNY/FOG/OVERCAST/HURRICANE/THUNDERSTORM joaat literals confirmed at arg0; transition 0 = instant, 30/60 = blend.",
+  "evidence": [
+   "0x0F12796AC86689A0.ysc.cs:2416  Native.MISC.SET_WEATHER_TYPE(2.330323E+20f, 1E-45f, 1E-45f, 0f, 0, 0, 1);",
+   "0x831E516EE7B5D081.ysc.cs:45973  Native.MISC.SET_WEATHER_TYPE((-4.284445E+13f), 1E-45f, 1E-45f, 1E-45f, 0x42700000, 0, 1);",
+   "0xB99F5731E401E7F7.ysc.cs:11057  Native.MISC.SET_WEATHER_TYPE(local_24, 1, 1, 0, 0, 0, 1);"
+  ]
+ },
+ {
+  "wanted": "SET_OVERRIDE_WEATHER (candidate)",
+  "name": "_0xB271E5BC174BBA1F",
+  "hash": "0xB271E5BC174BBA1F",
+  "rva": "0x03E92070",
+  "slots": 3,
+  "ret": 0,
+  "layout": "weather hash(1), flags(1, 1<<30), f32 (100.0)",
+  "confidence": "low",
+  "calls": 54,
+  "note": "Sits between SET_CURR_WEATHER_STATE and SET_WEATHER_TYPE; receives the same weather hashes (54 calls). Role unproven.",
+  "evidence": [
+   "0x15642DA03CFECE9E.ysc.cs:8734  Native._0xB271E5BC174BBA1F(load_i32(p0, 0x328), ((1UL << unchecked((int)(30)))), 0x42C80000);",
+   "0x831E516EE7B5D081.ysc.cs:43335  Native._0xB271E5BC174BBA1F(0xFFFFFFFFF5A87B65, 0x43160000, 0x42C80000);",
+   "0xDF32746142309304.ysc.cs:11904  Native._0xB271E5BC174BBA1F(0x614A1F91, ((1UL << unchecked((int)(30)))), 0x42C80000);"
+  ]
+ },
+ {
+  "wanted": "CLEAR_OVERRIDE_WEATHER",
+  "name": "CLEAR_OVERRIDE_WEATHER",
+  "hash": "0x9001C33C7F5C670E",
+  "rva": "0x03E830B0",
+  "slots": 0,
+  "ret": 0,
+  "layout": "()",
+  "confidence": "high",
+  "calls": 18,
+  "note": "",
+  "evidence": [
+   "0x08406376B91986A4.ysc.cs:64497  Native.MISC.CLEAR_OVERRIDE_WEATHER();",
+   "0x606E4CDE42AF22B3.ysc.cs:52465  Native.MISC.CLEAR_OVERRIDE_WEATHER();",
+   "0xBC694E64ADCDCF65.ysc.cs:1395  Native.MISC.CLEAR_OVERRIDE_WEATHER();"
+  ]
+ },
+ {
+  "wanted": "CLEAR_WEATHER_TYPE_PERSIST",
+  "name": "CLEAR_WEATHER_TYPE_PERSIST",
+  "hash": "0xECE1B51627A201A3",
+  "rva": "0x03E83470",
+  "slots": 0,
+  "ret": 0,
+  "layout": "()",
+  "confidence": "high",
+  "calls": 38,
+  "note": "",
+  "evidence": [
+   "0x0073741BBF863C76.ysc.cs:127597  Native.MISC.CLEAR_WEATHER_TYPE_PERSIST();",
+   "0x606E4CDE42AF22B3.ysc.cs:52466  Native.MISC.CLEAR_WEATHER_TYPE_PERSIST();",
+   "0x9F7085DA9691EC18.ysc.cs:1575  Native.MISC.CLEAR_WEATHER_TYPE_PERSIST();"
+  ]
+ },
+ {
+  "wanted": "FREEZE WEATHER",
+  "name": "_SET_WEATHER_TYPE_FROZEN",
+  "hash": "0x247EEB5028B53208",
+  "rva": "0x03E91FC0",
+  "slots": 1,
+  "ret": 0,
+  "layout": "bool(1)",
+  "confidence": "medium",
+  "calls": 23,
+  "note": "Guessed name.",
+  "evidence": [
+   "0x32F79821630AC467.ysc.cs:5997  Native.MISC._SET_WEATHER_TYPE_FROZEN(0);",
+   "0x46FDB3AD0E99943B.ysc.cs:61954  Native.MISC._SET_WEATHER_TYPE_FROZEN(0);",
+   "0x831E516EE7B5D081.ysc.cs:50513  Native.MISC._SET_WEATHER_TYPE_FROZEN(1);"
+  ]
+ },
+ {
+  "wanted": "SET_RANDOM_WEATHER_TYPE",
+  "name": "SET_RANDOM_WEATHER_TYPE",
+  "hash": "0x1354C38D91A58041",
+  "rva": "0x03E91440",
+  "slots": 2,
+  "ret": 0,
+  "layout": "2 slots",
+  "confidence": "high",
+  "calls": 1,
+  "note": "",
+  "evidence": [
+   "shared.ysc.cs:3638163  Native.MISC.SET_RANDOM_WEATHER_TYPE(1, 1);"
+  ]
+ },
+ {
+  "wanted": "SET_PED_DENSITY_MULTIPLIER_THIS_FRAME (equivalent)",
+  "name": "_SET_AMBIENT_PED_DENSITY_MULTIPLIER_THIS_FRAME",
+  "hash": "0x1DF591DA54F2AAC0",
+  "rva": "0x04BDBD40",
+  "slots": 1,
+  "ret": 0,
+  "layout": "float(1)",
+  "confidence": "high",
+  "calls": 29,
+  "note": "Per frame; trainer5 measured that the value lands (min of all callers).",
+  "evidence": [
+   "0x01DEF83E0F656A0F.ysc.cs:94884  Native.PED._SET_AMBIENT_PED_DENSITY_MULTIPLIER_THIS_FRAME(0);",
+   "0x84D5D0204F74F52A.ysc.cs:220330  Native.PED._SET_AMBIENT_PED_DENSITY_MULTIPLIER_THIS_FRAME(0x3F000000);",
+   "0xDF32746142309304.ysc.cs:76718  Native.PED._SET_AMBIENT_PED_DENSITY_MULTIPLIER_THIS_FRAME(0);"
+  ]
+ },
+ {
+  "wanted": "SET_SCENARIO_PED_DENSITY_MULTIPLIER_THIS_FRAME",
+  "name": "SET_SCENARIO_PED_DENSITY_MULTIPLIER_THIS_FRAME",
+  "hash": "0x5E3FC76785AA9EBC",
+  "rva": "0x04BDB5E0",
+  "slots": 1,
+  "ret": 0,
+  "layout": "float(1)",
+  "confidence": "high",
+  "calls": 14,
+  "note": "",
+  "evidence": [
+   "0x84D5D0204F74F52A.ysc.cs:215809  Native.PED.SET_SCENARIO_PED_DENSITY_MULTIPLIER_THIS_FRAME(0x3F000000);",
+   "0xBD556B134276941D.ysc.cs:118306  Native.PED.SET_SCENARIO_PED_DENSITY_MULTIPLIER_THIS_FRAME(0x3E4CCCCD);",
+   "0xFE2C49933556469C.ysc.cs:113387  Native.PED.SET_SCENARIO_PED_DENSITY_MULTIPLIER_THIS_FRAME(0x3F266666);"
+  ]
+ },
+ {
+  "wanted": "SET_VEHICLE_DENSITY_MULTIPLIER_THIS_FRAME",
+  "name": "SET_VEHICLE_DENSITY_MULTIPLIER_THIS_FRAME",
+  "hash": "0x03D84ECC9F9C8B14",
+  "rva": "0x04A92990",
+  "slots": 1,
+  "ret": 0,
+  "layout": "float(1)",
+  "confidence": "high",
+  "calls": 107,
+  "note": "",
+  "evidence": [
+   "0x01DEF83E0F656A0F.ysc.cs:93161  Native.VEHICLE.SET_VEHICLE_DENSITY_MULTIPLIER_THIS_FRAME(0);",
+   "0x25E164D654E9929E.ysc.cs:100192  Native.VEHICLE.SET_VEHICLE_DENSITY_MULTIPLIER_THIS_FRAME(0x3F400000);",
+   "0x6823303D69F9EE39.ysc.cs:170573  Native.VEHICLE.SET_VEHICLE_DENSITY_MULTIPLIER_THIS_FRAME(0x3E4CCCCD);"
+  ]
+ },
+ {
+  "wanted": "SET_RANDOM_VEHICLE_DENSITY_MULTIPLIER_THIS_FRAME",
+  "name": "SET_RANDOM_VEHICLE_DENSITY_MULTIPLIER_THIS_FRAME",
+  "hash": "0x6F1E15F3E06E2BBB",
+  "rva": "0x04A90FD0",
+  "slots": 1,
+  "ret": 0,
+  "layout": "float(1)",
+  "confidence": "high",
+  "calls": 113,
+  "note": "",
+  "evidence": [
+   "0x01DEF83E0F656A0F.ysc.cs:110581  Native.VEHICLE.SET_RANDOM_VEHICLE_DENSITY_MULTIPLIER_THIS_FRAME(1.0f);",
+   "0x25E164D654E9929E.ysc.cs:87710  Native.VEHICLE.SET_RANDOM_VEHICLE_DENSITY_MULTIPLIER_THIS_FRAME(0x3F400000);",
+   "0x94684C34E4AA3A38.ysc.cs:80427  Native.VEHICLE.SET_RANDOM_VEHICLE_DENSITY_MULTIPLIER_THIS_FRAME(0x3C23D70A);"
+  ]
+ },
+ {
+  "wanted": "SET_PARKED_VEHICLE_DENSITY_MULTIPLIER_THIS_FRAME",
+  "name": "SET_PARKED_VEHICLE_DENSITY_MULTIPLIER_THIS_FRAME",
+  "hash": "0xC729E2B501205689",
+  "rva": "0x04A908C0",
+  "slots": 1,
+  "ret": 0,
+  "layout": "float(1)",
+  "confidence": "high",
+  "calls": 44,
+  "note": "",
+  "evidence": [
+   "0x01DEF83E0F656A0F.ysc.cs:110582  Native.VEHICLE.SET_PARKED_VEHICLE_DENSITY_MULTIPLIER_THIS_FRAME(0x40400000);",
+   "0x3FA675FA7AEC3F1E.ysc.cs:105252  Native.VEHICLE.SET_PARKED_VEHICLE_DENSITY_MULTIPLIER_THIS_FRAME(0);",
+   "0x9D89F49F5248673C.ysc.cs:17059  Native.VEHICLE.SET_PARKED_VEHICLE_DENSITY_MULTIPLIER_THIS_FRAME(0x3E4CCCCD);"
+  ]
+ },
+ {
+  "wanted": "SET_GRAVITY_LEVEL (substitute)",
+  "name": "SET_ENTITY_HAS_GRAVITY",
+  "hash": "0x5EF7C058F31248D7",
+  "rva": "0x03C13B20",
+  "slots": 3,
+  "ret": 0,
+  "layout": "entity ent(2), bool",
+  "confidence": "high",
+  "calls": 16,
+  "note": "Per-entity only; no global gravity setter found.",
+  "evidence": [
+   "0x46FDB3AD0E99943B.ysc.cs:14736  Native.ENTITY.SET_ENTITY_HAS_GRAVITY(v_0081EF_1[0], v_0081EF_1[1], 0);",
+   "0xBAD3F19EAAB7ECA9.ysc.cs:24482  Native.ENTITY.SET_ENTITY_HAS_GRAVITY(p1, p2, 0);",
+   "0xD2601E252151E04B.ysc.cs:1108205  Native.ENTITY.SET_ENTITY_HAS_GRAVITY(v_21B866_1[0], v_21B866_1[1], 1);"
+  ]
+ },
+ {
+  "wanted": "GET_GROUND_Z_FOR_3D_COORD (equivalent)",
+  "name": "GET_GROUND_Z_AND_NORMAL_FOR_3D_COORD",
+  "hash": "0x9CE61954D5D63565",
+  "rva": "0x03E85910",
+  "slots": 4,
+  "ret": 1,
+  "layout": "vec(2: slot0=x|y<<32, slot1=z|pad, f32 bits), out f32* z(1), out vec* normal(1) -> bool",
+  "confidence": "high",
+  "calls": 370,
+  "note": "Use the z out-param; position is one packed vector.",
+  "evidence": [
+   "0x015C2A29D83811DA.ysc.cs:8752  v_004CA3_10 = Native.MISC.GET_GROUND_Z_AND_NORMAL_FOR_3D_COORD(v_004C99_7[0], v_004C99_7[1], Vm.Address(locals, 6), Vm.Address(locals, 8));",
+   "0x71FB4CD86CA79011.ysc.cs:64073  v_0281C4_7 = Native.MISC.GET_GROUND_Z_AND_NORMAL_FOR_3D_COORD(v_0281BA_6[0], v_0281BA_6[1], Vm.Address(locals, 66), Vm.Address(locals, 68));",
+   "0xD2601E252151E04B.ysc.cs:714344  v_14E475_3 = Native.MISC.GET_GROUND_Z_AND_NORMAL_FOR_3D_COORD(v_14E46B_2[0], v_14E46B_2[1], local_12, Vm.Address(locals, 14));"
+  ]
+ },
+ {
+  "wanted": "SET_CLOCK_TIME",
+  "name": "SET_CLOCK_TIME",
+  "hash": "0x04D21127C5AD3A60",
+  "rva": "0x03CD69A0",
+  "slots": 4,
+  "ret": 0,
+  "layout": "h, m, s, int (4 ints)",
+  "confidence": "high",
+  "calls": 158,
+  "note": "4th arg 0.",
+  "evidence": [
+   "0x048AC9872A96E305.ysc.cs:1639  Native.CLOCK.SET_CLOCK_TIME(20, 0, 0, 0);",
+   "0x85B4FB72B8E627FF.ysc.cs:43092  Native.CLOCK.SET_CLOCK_TIME(local_2, local_3, local_4, 0);",
+   "0xA7817A59108476F1.ysc.cs:129161  Native.CLOCK.SET_CLOCK_TIME(p2, p3, 0, 0);"
+  ]
+ },
+ {
+  "wanted": "PAUSE_CLOCK",
+  "name": "PAUSE_CLOCK",
+  "hash": "0x6D40C881B2E5A6F3",
+  "rva": "0x03CD53C0",
+  "slots": 2,
+  "ret": 0,
+  "layout": "bool, int",
+  "confidence": "high",
+  "calls": 185,
+  "note": "",
+  "evidence": [
+   "0x0646F1BCAA83A4DC.ysc.cs:159370  Native.CLOCK.PAUSE_CLOCK(0, 0);",
+   "0x5FCAAA967E3DC672.ysc.cs:118215  Native.CLOCK.PAUSE_CLOCK(1, 0);",
+   "0xB5B6608D2B545576.ysc.cs:59090  Native.CLOCK.PAUSE_CLOCK(0, 0);"
+  ]
+ },
+ {
+  "wanted": "SET_TIME_SCALE",
+  "name": "SET_TIME_SCALE",
+  "hash": "0xAF7AB7A9697D509F",
+  "rva": "0x03E91720",
+  "slots": 1,
+  "ret": 0,
+  "layout": "float(1)",
+  "confidence": "high",
+  "calls": 198,
+  "note": "",
+  "evidence": [
+   "0x02C3AF298FB50310.ysc.cs:90403  Native.MISC.SET_TIME_SCALE(1.0f);",
+   "0x6D030149752DF07C.ysc.cs:36459  Native.MISC.SET_TIME_SCALE(1.0f);",
+   "0xAF5AB3B55709F291.ysc.cs:74612  Native.MISC.SET_TIME_SCALE(1.0f);"
+  ]
+ },
+ {
+  "wanted": "CLEAR_AREA",
+  "name": "CLEAR_AREA",
+  "hash": "0x15882A4EC477D569",
+  "rva": "0x03E82F40",
+  "slots": 4,
+  "ret": 0,
+  "layout": "vec(2: slot0=x|y<<32, slot1=z|pad, f32 bits), radius f32(1), flags(1)",
+  "confidence": "high",
+  "calls": 282,
+  "note": "Flags seen 8, 0x100001, 0xC00.",
+  "evidence": [
+   "0x015C2A29D83811DA.ysc.cs:7470  Native.MISC.CLEAR_AREA(stack_003F72_0, stack_003F72_1, 0x40400000, 8);",
+   "0x3FA675FA7AEC3F1E.ysc.cs:124163  Native.MISC.CLEAR_AREA(v_049576_0[0], v_049576_0[1], 0x40A00000, 136);",
+   "0xB3387A9F91B92948.ysc.cs:38172  Native.MISC.CLEAR_AREA(v_0165CF_7[0], v_0165CF_7[1], 0x41F00000, 1);"
+  ]
+ },
+ {
+  "wanted": "GET_WAYPOINT coords",
+  "name": "_GET_WAYPOINT_COORDS",
+  "hash": "0x3C0878C4D64CF2F8",
+  "rva": "0x044BE440",
+  "slots": 0,
+  "ret": 2,
+  "layout": "() -> vec(2: slot0=x|y<<32, slot1=z|pad, f32 bits)",
+  "confidence": "medium",
+  "calls": 28,
+  "note": "Called right after IS_WAYPOINT_ACTIVE in the same function.",
+  "evidence": [
+   "0x6E7119D7F1831018.ysc.cs:28051  v_00E8FA_0 = Native.MAP._GET_WAYPOINT_COORDS();",
+   "0x947D998BD81F7AC1.ysc.cs:1165189  v_247816_0 = Native.MAP._GET_WAYPOINT_COORDS();",
+   "0xD2601E252151E04B.ysc.cs:1967642  v_3E269A_0 = Native.MAP._GET_WAYPOINT_COORDS();"
+  ]
+ },
+ {
+  "wanted": "IS_WAYPOINT_ACTIVE",
+  "name": "IS_WAYPOINT_ACTIVE",
+  "hash": "0x3954A11BDFD4E440",
+  "rva": "0x044C0DE0",
+  "slots": 0,
+  "ret": 1,
+  "layout": "() -> bool",
+  "confidence": "high",
+  "calls": 43,
+  "note": "",
+  "evidence": [
+   "0x6E7119D7F1831018.ysc.cs:28010  v_00E8A3_0 = Native.MAP.IS_WAYPOINT_ACTIVE();",
+   "0xD2601E252151E04B.ysc.cs:378005  v_0B018D_0 = Native.MAP.IS_WAYPOINT_ACTIVE();",
+   "0xD2601E252151E04B.ysc.cs:2006766  v_3F7095_8 = Native.MAP.IS_WAYPOINT_ACTIVE();"
+  ]
+ },
+ {
+  "wanted": "SET_WAYPOINT_OFF",
+  "name": "SET_WAYPOINT_OFF",
+  "hash": "0xFDF2CBC60573BE17",
+  "rva": "0x044C4050",
+  "slots": 0,
+  "ret": 0,
+  "layout": "()",
+  "confidence": "high",
+  "calls": 8,
+  "note": "",
+  "evidence": [
+   "0x397855C86941FD45.ysc.cs:72881  Native.MAP.SET_WAYPOINT_OFF();",
+   "0x947D998BD81F7AC1.ysc.cs:535592  Native.MAP.SET_WAYPOINT_OFF();",
+   "0xD2601E252151E04B.ysc.cs:1613124  Native.MAP.SET_WAYPOINT_OFF();"
+  ]
+ },
+ {
+  "wanted": "GET_BLIP_INFO_ID_COORD (equivalent)",
+  "name": "GET_BLIP_COORDS",
+  "hash": "0x684259FCDFE3CE68",
+  "rva": "0x044BE560",
+  "slots": 1,
+  "ret": 2,
+  "layout": "blip(1) -> vec(2: slot0=x|y<<32, slot1=z|pad, f32 bits)",
+  "confidence": "high",
+  "calls": 19,
+  "note": "",
+  "evidence": [
+   "0x072370F89A3E0CF1.ysc.cs:17958  v_00B685_0 = Native.MAP.GET_BLIP_COORDS(load_i32(p0, 0xD0));",
+   "0xEC93574C205A8F43.ysc.cs:5497  v_0036E6_3 = Native.MAP.GET_BLIP_COORDS(load_i32(p0, 0x1C));",
+   "shared.ysc.cs:3231195  v_5944D0_3 = Native.MAP.GET_BLIP_COORDS(Operations.array_get_i32(local_4, 0));"
+  ]
+ },
+ {
+  "wanted": "DOES_BLIP_EXIST",
+  "name": "DOES_BLIP_EXIST",
+  "hash": "0xBF7F4C4E327D05E8",
+  "rva": "0x044BDB20",
+  "slots": 1,
+  "ret": 1,
+  "layout": "blip(1) -> bool",
+  "confidence": "high",
+  "calls": 2644,
+  "note": "",
+  "evidence": [
+   "0x0073741BBF863C76.ysc.cs:26165  v_00D0CA_1 = Native.MAP.DOES_BLIP_EXIST(v_00D0C7_0);",
+   "0x1722A5D76BDBA80F.ysc.cs:22228  v_00E773_2 = Native.MAP.DOES_BLIP_EXIST(v_00E768_1);",
+   "0x2CC10383B818622E.ysc.cs:62083  v_022198_1 = Native.MAP.DOES_BLIP_EXIST(v_022195_0);"
+  ]
+ },
+ {
+  "wanted": "GET_BLIP_FROM_ENTITY",
+  "name": "GET_BLIP_FROM_ENTITY",
+  "hash": "0x4292902F92D3BE57",
+  "rva": "0x044CC350",
+  "slots": 3,
+  "ret": 1,
+  "layout": "entity ent(2), blip type hash(1) -> blip",
+  "confidence": "high",
+  "calls": 411,
+  "note": "",
+  "evidence": [
+   "0x02C3AF298FB50310.ysc.cs:86233  v_034DBC_0 = Native.MAP.GET_BLIP_FROM_ENTITY(p1, p2, 0xFFFFFFFFEA2BE367);",
+   "0x41B8EA7521139C19.ysc.cs:70114  v_02A08D_0 = Native.MAP.GET_BLIP_FROM_ENTITY(local_9, local_10, 0xFFFFFFFFEA2BE367);",
+   "0xB3387A9F91B92948.ysc.cs:11559  v_005DC2_1 = Native.MAP.GET_BLIP_FROM_ENTITY(p1, p2, 0xFFFFFFFFEA2BE367);"
+  ]
+ },
+ {
+  "wanted": "GET_GAMEPLAY_CAM_COORD",
+  "name": "GET_GAMEPLAY_CAM_COORD",
+  "hash": "0xF467A691A6ACDFDF",
+  "rva": "0x03CD1E40",
+  "slots": 0,
+  "ret": 2,
+  "layout": "() -> vec(2: slot0=x|y<<32, slot1=z|pad, f32 bits)",
+  "confidence": "high",
+  "calls": 31,
+  "note": "",
+  "evidence": [
+   "0x0073741BBF863C76.ysc.cs:140265  v_0545D7_2 = Native.CAMERA.GET_GAMEPLAY_CAM_COORD();",
+   "0x5FCAAA967E3DC672.ysc.cs:185687  v_05E36C_1 = Native.CAMERA.GET_GAMEPLAY_CAM_COORD();",
+   "0xCFC0150F18619AE4.ysc.cs:23746  v_00D96E_1 = Native.CAMERA.GET_GAMEPLAY_CAM_COORD();"
+  ]
+ },
+ {
+  "wanted": "GET_GAMEPLAY_CAM_ROT",
+  "name": "GET_GAMEPLAY_CAM_ROT",
+  "hash": "0xA7D6A859FDAD2D4A",
+  "rva": "0x03CD1FC0",
+  "slots": 1,
+  "ret": 2,
+  "layout": "rotation order(1, 2) -> vec(2: slot0=x|y<<32, slot1=z|pad, f32 bits)",
+  "confidence": "high",
+  "calls": 61,
+  "note": "",
+  "evidence": [
+   "0x0073741BBF863C76.ysc.cs:140268  v_0545E4_3 = Native.CAMERA.GET_GAMEPLAY_CAM_ROT(2);",
+   "0x6823303D69F9EE39.ysc.cs:224325  v_0938BA_5 = Native.CAMERA.GET_GAMEPLAY_CAM_ROT(2);",
+   "0xA305D4EC567AAEFA.ysc.cs:76281  v_027043_10 = Native.CAMERA.GET_GAMEPLAY_CAM_ROT(2);"
+  ]
+ },
+ {
+  "wanted": "SET_ENTITY_COORDS",
+  "name": "SET_ENTITY_COORDS",
+  "hash": "0xF9F5FD94F97BC258",
+  "rva": "0x03C13760",
+  "slots": 9,
+  "ret": 0,
+  "layout": "entity ent(2), vec(2: slot0=x|y<<32, slot1=z|pad, f32 bits), bool, bool, bool, bool, f32",
+  "confidence": "high",
+  "calls": 240,
+  "note": "9 slots = 2+2+5, not 2+3+4. Typical tail: 0,1,1,0,-1.0 (0xBF800000).",
+  "evidence": [
+   "0x015C2A29D83811DA.ysc.cs:16743  Native.ENTITY.SET_ENTITY_COORDS(local_53, local_54, v_009722_7[0], v_009722_7[1], local_62, 1E-45f, 1E-45f, 0f, (-1f));",
+   "0x462099146A801B58.ysc.cs:99171  Native.ENTITY.SET_ENTITY_COORDS(local_0, local_1, v_03FB4F_2[0], v_03FB4F_2[1], 0, 1, 1, 0, 0xFFFFFFFFBF800000);",
+   "0xA2C9C79CE68DF7B4.ysc.cs:101572  Native.ENTITY.SET_ENTITY_COORDS(local_27, local_28, v_03E127_0[0], v_03E127_0[1], local_36, 1E-45f, 1E-45f, 0f, (-1f));"
+  ]
+ },
+ {
+  "wanted": "GET_ENTITY_COORDS",
+  "name": "GET_ENTITY_COORDS",
+  "hash": "0x6C660BB25792A0F9",
+  "rva": "0x03C09D00",
+  "slots": 3,
+  "ret": 2,
+  "layout": "entity ent(2), bool -> vec(2: slot0=x|y<<32, slot1=z|pad, f32 bits)",
+  "confidence": "high",
+  "calls": 31227,
+  "note": "Returns 2 slots (packed vector); scripts feed it to packed_vector_add.",
+  "evidence": [
+   "0x0073741BBF863C76.ysc.cs:4990  v_0026BA_9 = Native.ENTITY.GET_ENTITY_COORDS(local_0, local_1, 0);",
+   "0x01DEF83E0F656A0F.ysc.cs:10670  v_005B52_5 = Native.ENTITY.GET_ENTITY_COORDS(local_6, local_7, 0);",
+   "0x02C3AF298FB50310.ysc.cs:56059  v_024B81_0 = Native.ENTITY.GET_ENTITY_COORDS(p1, p2, 0);"
+  ]
+ },
+ {
+  "wanted": "GET_ENTITY_HEADING",
+  "name": "GET_ENTITY_HEADING",
+  "hash": "0x91D0AAF83DCF226A",
+  "rva": "0x03C09ED0",
+  "slots": 2,
+  "ret": 1,
+  "layout": "entity ent(2) -> float",
+  "confidence": "high",
+  "calls": 794,
+  "note": "",
+  "evidence": [
+   "0x0073741BBF863C76.ysc.cs:5390  v_002B7A_1 = Native.ENTITY.GET_ENTITY_HEADING(v_002B72_0[0], v_002B72_0[1]);",
+   "0x365C8C032F81CF0E.ysc.cs:91594  v_02C451_8 = Native.ENTITY.GET_ENTITY_HEADING(v_02C449_7[0], v_02C449_7[1]);",
+   "0x69986FBDD4EA007D.ysc.cs:24403  v_00D7F3_2 = Native.ENTITY.GET_ENTITY_HEADING(v_00D7EB_1[0], v_00D7EB_1[1]);"
+  ]
+ },
+ {
+  "wanted": "SET_ENTITY_HEADING",
+  "name": "SET_ENTITY_HEADING",
+  "hash": "0xBA3B9AE430D463F9",
+  "rva": "0x03C13B80",
+  "slots": 3,
+  "ret": 0,
+  "layout": "entity ent(2), float",
+  "confidence": "high",
+  "calls": 192,
+  "note": "",
+  "evidence": [
+   "0x01DEF83E0F656A0F.ysc.cs:1427  Native.ENTITY.SET_ENTITY_HEADING(local_3, local_4, local_5);",
+   "0x51CA77BCD6E6E6B6.ysc.cs:97645  Native.ENTITY.SET_ENTITY_HEADING(v_034838_2[0], v_034838_2[1], local_35);",
+   "0xB99B21FBAD7423DC.ysc.cs:101478  Native.ENTITY.SET_ENTITY_HEADING(v_03FCC1_5[0], v_03FCC1_5[1], as_i32(v_03FCCF_7));"
+  ]
+ },
+ {
+  "wanted": "SET_ENTITY_HEALTH",
+  "name": "SET_ENTITY_HEALTH",
+  "hash": "0x742054EA53D89812",
+  "rva": "0x03C13BE0",
+  "slots": 7,
+  "ret": 0,
+  "layout": "entity ent(2), health(1), killer ent(2), bool, bool",
+  "confidence": "high",
+  "calls": 1526,
+  "note": "7 slots.",
+  "evidence": [
+   "0x0073741BBF863C76.ysc.cs:27140  Native.ENTITY.SET_ENTITY_HEALTH(v_00D885_1, v_00D885_2, 0, local_21, local_22, 1, 1);",
+   "0x15236279DF070F3A.ysc.cs:24773  Native.ENTITY.SET_ENTITY_HEALTH(v_00FC2B_0[0], v_00FC2B_0[1], 60, local_16, local_17, 1, 1);",
+   "0x46FDB3AD0E99943B.ysc.cs:13099  Native.ENTITY.SET_ENTITY_HEALTH(v_007229_3[0], v_007229_3[1], 0x98967F, local_0, local_1, 1, 1);"
+  ]
+ },
+ {
+  "wanted": "GET_ENTITY_HEALTH",
+  "name": "GET_ENTITY_HEALTH",
+  "hash": "0x158C3F087DC97878",
+  "rva": "0x03C09F50",
+  "slots": 2,
+  "ret": 1,
+  "layout": "entity ent(2) -> int",
+  "confidence": "high",
+  "calls": 334,
+  "note": "",
+  "evidence": [
+   "0x01DEF83E0F656A0F.ysc.cs:7131  v_003AB1_0 = Native.ENTITY.GET_ENTITY_HEALTH(local_0, local_1);",
+   "0x7129A84EF94B8B80.ysc.cs:77518  v_02910F_7 = Native.ENTITY.GET_ENTITY_HEALTH(v_029107_6[0], v_029107_6[1]);",
+   "0xC56DC9BE26F556B5.ysc.cs:87991  v_035D7F_7 = Native.ENTITY.GET_ENTITY_HEALTH(v_035D77_6[0], v_035D77_6[1]);"
+  ]
+ },
+ {
+  "wanted": "GET_ENTITY_MAX_HEALTH",
+  "name": "GET_ENTITY_MAX_HEALTH",
+  "hash": "0x92E8F3C3EA28A89F",
+  "rva": "0x03C0A3E0",
+  "slots": 3,
+  "ret": 1,
+  "layout": "entity ent(2), bool -> int",
+  "confidence": "high",
+  "calls": 113,
+  "note": "",
+  "evidence": [
+   "0x050F4D5FBFEF077A.ysc.cs:39333  v_0137DA_2 = Native.ENTITY.GET_ENTITY_MAX_HEALTH(p1, p2, 0);",
+   "0x6F5A59B0B9E4FBBE.ysc.cs:31156  v_012062_4 = Native.ENTITY.GET_ENTITY_MAX_HEALTH(v_01205A_2[0], v_01205A_2[1], 0);",
+   "0xC5DB69C795A8F0A7.ysc.cs:120796  v_03DE11_1 = Native.ENTITY.GET_ENTITY_MAX_HEALTH(local_2, local_3, 0);"
+  ]
+ },
+ {
+  "wanted": "SET_ENTITY_VISIBLE",
+  "name": "SET_ENTITY_VISIBLE",
+  "hash": "0x37B27ED0E86B4B03",
+  "rva": "0x03C14F80",
+  "slots": 3,
+  "ret": 0,
+  "layout": "entity ent(2), bool",
+  "confidence": "high",
+  "calls": 3225,
+  "note": "",
+  "evidence": [
+   "0x0073741BBF863C76.ysc.cs:30227  Native.ENTITY.SET_ENTITY_VISIBLE(local_0, local_1, 0);",
+   "0x1722A5D76BDBA80F.ysc.cs:59984  Native.ENTITY.SET_ENTITY_VISIBLE(local_55, local_56, local_64);",
+   "0x2669F71272246081.ysc.cs:130541  Native.ENTITY.SET_ENTITY_VISIBLE(local_44, local_45, local_49);"
+  ]
+ },
+ {
+  "wanted": "FREEZE_ENTITY_POSITION",
+  "name": "FREEZE_ENTITY_POSITION",
+  "hash": "0x294E68AB82610485",
+  "rva": "0x03C08A00",
+  "slots": 3,
+  "ret": 0,
+  "layout": "entity ent(2), bool",
+  "confidence": "high",
+  "calls": 4102,
+  "note": "",
+  "evidence": [
+   "0x0073741BBF863C76.ysc.cs:31322  Native.ENTITY.FREEZE_ENTITY_POSITION(local_0, local_1, 1);",
+   "0x0A6ECD814BD0DF36.ysc.cs:53629  Native.ENTITY.FREEZE_ENTITY_POSITION(local_38, local_39, 0);",
+   "0x1722A5D76BDBA80F.ysc.cs:136320  Native.ENTITY.FREEZE_ENTITY_POSITION(local_3, local_4, 1);"
+  ]
+ },
+ {
+  "wanted": "SET_ENTITY_COLLISION",
+  "name": "SET_ENTITY_COLLISION",
+  "hash": "0xF6BAC47309907DF6",
+  "rva": "0x03C134D0",
+  "slots": 5,
+  "ret": 0,
+  "layout": "entity ent(2), bool, bool, bool",
+  "confidence": "high",
+  "calls": 2092,
+  "note": "",
+  "evidence": [
+   "0x0073741BBF863C76.ysc.cs:31804  Native.ENTITY.SET_ENTITY_COLLISION(local_0, local_1, 0, 0, 0);",
+   "0x255EC809E3D5D566.ysc.cs:4341  Native.ENTITY.SET_ENTITY_COLLISION(local_12, local_13, local_15, 0, 0);",
+   "0x36483C169311F9F6.ysc.cs:77863  Native.ENTITY.SET_ENTITY_COLLISION(local_14, local_15, 0, 0, 0);"
+  ]
+ },
+ {
+  "wanted": "DOES_ENTITY_EXIST",
+  "name": "DOES_ENTITY_EXIST",
+  "hash": "0xD1F0E9882BD42914",
+  "rva": "0x03C07510",
+  "slots": 2,
+  "ret": 1,
+  "layout": "entity ent(2) -> bool",
+  "confidence": "high",
+  "calls": 16199,
+  "note": "",
+  "evidence": [
+   "0x0073741BBF863C76.ysc.cs:4243  v_0021F1_0 = Native.ENTITY.DOES_ENTITY_EXIST(local_9, local_10);",
+   "0x02C3AF298FB50310.ysc.cs:6116  v_00373D_0 = Native.ENTITY.DOES_ENTITY_EXIST(local_34, local_35);",
+   "0x02C3AF298FB50310.ysc.cs:304357  v_0B6007_0 = Native.ENTITY.DOES_ENTITY_EXIST(local_40, local_41);"
+  ]
+ },
+ {
+  "wanted": "SET_PLAYER_MODEL",
+  "name": "SET_PLAYER_MODEL",
+  "hash": "0x895CEAF912BFC7FF",
+  "rva": "0x044FCDC0",
+  "slots": 3,
+  "ret": 0,
+  "layout": "player(1), model(1, u64), bool",
+  "confidence": "high",
+  "calls": 1,
+  "note": "Only 1 call (wrapper library native.ysc.cs).",
+  "evidence": [
+   "native.ysc.cs:98775  Native.PLAYER.SET_PLAYER_MODEL(v_029134_1, v_029130_0[0], p2);"
+  ]
+ }
+]
