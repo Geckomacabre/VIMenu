@@ -54,6 +54,7 @@ std::vector<std::string> g_logs;
 int64_t g_cash = 1000;
 bool g_cash_takes = true;
 int g_failures = 0;
+std::string g_run_dir; // the folder of the vimenu.asi under test (its vimenu.ini is there)
 int32_t g_tid = 0; // the script thread GET_ID_OF_THIS_THREAD answers (larp runs the plugin under a different one each frame)
 bool g_in_car = false;   // GET_VEHICLE_PED_IS_USING answers vehicle 0x3333:0x4444 (else 0: on foot)
 float g_speed = 7.5f;     // GET_ENTITY_SPEED answers it
@@ -107,6 +108,7 @@ int g_fit_calls = 0, g_fit_yes = 0, g_slot_calls = 0;
 struct add_seen { std::vector<uint64_t> args; size_t script_calls_before; };
 std::vector<add_seen> g_adds;
 size_t script_calls_now();
+bool features_answer(const std::string &name); // harness_features.inc
 uint64_t *native_call() {
     std::memset(g_ret, 0, sizeof(g_ret));
     g_hashes.insert(g_hash);
@@ -131,6 +133,7 @@ uint64_t *native_call() {
     std::string name = n ? n : "?" + std::to_string(g_hash);
     ++g_calls[name];
     g_last_args[name] = g_args;
+    if (features_answer(name)) return g_ret;
     if (name == "PLAYER_PED_ID") { g_ret[0] = 0x1111; g_ret[1] = 0x2222; }
     else if (name == "GET_ID_OF_THIS_THREAD") { g_ret[0] = static_cast<uint64_t>(static_cast<int64_t>(g_tid)); }
     else if (name == "VI_GET_SECONDARY_PLAYER_PED") { g_ret[0] = 0x7777; g_ret[1] = 0x8888; }
@@ -166,6 +169,14 @@ uint64_t *native_call() {
     }
     else if (name == "GET_VEHICLE_PED_IS_USING" && g_in_car) { g_ret[0] = 0x3333; g_ret[1] = 0x4444; }
     else if (name == "_INVENTORY_GET_INVENTORY_ID_FROM_PED") { g_ret[0] = 0x77; }
+    // The cash slot's limit (Money > Read Cash Slot Limit): cash's default slot under the holder the scripts pass, then
+    // $95,000 for cash in it.
+    else if (name == "_GET_DEFAULT_ITEM_SLOT_INFO") {
+        g_ret[0] = g_args.size() == 3 && static_cast<uint32_t>(g_args[0]) == 0x7C407083u && static_cast<uint32_t>(g_args[1]) == 0xD74179C5u ? 0x5EC1A55Eu : 0xA1212100u;
+    }
+    else if (name == "_GET_ITEM_SLOT_MAX_COUNT") {
+        g_ret[0] = g_args.size() == 3 && static_cast<uint32_t>(g_args[0]) == 0x7C407083u && static_cast<uint32_t>(g_args[1]) == 0x5EC1A55Eu ? 95000 : static_cast<uint64_t>(-1);
+    }
     else if (name == "_INVENTORY_GET_INVENTORY_ITEM_COUNT_WITH_ITEMID") {
         g_ret[0] = g_args.size() == 3 && g_args[0] == 0x77 && static_cast<uint32_t>(g_args[1]) == 0x7C407083u ? static_cast<uint64_t>(g_cash) : 0;
     }
@@ -391,6 +402,8 @@ void CALLBACK script_fiber(void *) {
     for (;;) SwitchToFiber(g_main_fiber);
 }
 
+#include "harness_features.inc"
+
 } // namespace
 
 int main(int argc, char **argv) {
@@ -406,6 +419,12 @@ int main(int argc, char **argv) {
     }
     HMODULE asi = LoadLibraryA(argv[2]);
     check(asi != nullptr, "vimenu.asi loads");
+    {
+        char full[MAX_PATH] = {};
+        GetFullPathNameA(argv[2], MAX_PATH, full, nullptr);
+        g_run_dir = full;
+        g_run_dir = g_run_dir.substr(0, g_run_dir.find_last_of("\\/") + 1);
+    }
     if (!asi) return 1;
     auto set_larp = reinterpret_cast<int (*)(const vx_asi::larp_api *)>(reinterpret_cast<void *>(GetProcAddress(asi, "larp_set_host")));
     check(set_larp && set_larp(&g_larp) == 1, "vimenu.asi exports larp_set_host and takes larp's table (version 2)");
@@ -465,7 +484,7 @@ int main(int argc, char **argv) {
     press(0x40); // up
     check(selected(g_menu) == first, "d-pad up moves it back");
 
-    // Into the first entry (Player Related Options in vMenu order), and back.
+    // Into the first entry (Search, then vMenu's order), and back.
     const std::string main_title = title(g_menu);
     press(0x4); // A
     show("after A on the first entry");
@@ -1752,7 +1771,7 @@ int main(int argc, char **argv) {
                                             : "vimenu: wallet: not available: the game image (larp-image-b99f876b74d4a77f.dll) is not loaded"),
                   g_image ? "... vimenu.asi checked the 12 functions' bytes in the image and found no player (logged)"
                           : "... vimenu.asi logged that the game image is not loaded");
-            check(logged_from(from, "vimenu: calls 56494d4e57414c54(0, 4e20)"), "... the request went to vimenu.asi as (cash, 20000), logged");
+            check(logged_from(from, "vimenu: calls 56494d4e57414c54(0, 4e20, 4e20)"), "... the request went to vimenu.asi as (cash, 20000, carry limit 20000), logged");
             check(g_calls["_INVENTORY_GET_INVENTORY_ITEM_COUNT_WITH_ITEMID"] == counts + 1, "... after the cash count was read once, as Add Money reads it");
             check(g_script_calls.size() == scripts && !g_hashes.count(0x56494D4E57414C54ull),
                   "... no script_call, and the made-up hash never reaches the game as a native");
@@ -1762,12 +1781,184 @@ int main(int argc, char **argv) {
             const int counts2 = g_calls["_INVENTORY_GET_INVENTORY_ITEM_COUNT_WITH_ITEMID"];
             press(0x4);
             check(wait_from(from2, (std::string("vimenu: money: Set Bank To: not done: ") + why).c_str()) &&
-                      logged_from(from2, "vimenu: calls 56494d4e57414c54(1, 4e20)") &&
+                      logged_from(from2, "vimenu: calls 56494d4e57414c54(1, 4e20, 4e20)") &&
                       g_calls["_INVENTORY_GET_INVENTORY_ITEM_COUNT_WITH_ITEMID"] == counts2,
                   "Set Bank To: (bank, 20000) to vimenu.asi, says why, no cash count read");
             press(0x80);
             check(selected(g_menu) == "Set Stash To $20000", "Set Stash To $20000 is next");
+            // Phone savings, the fourth account: bucket 3 through the same path.
+            press(0x80);
+            check(selected(g_menu) == "Set Savings To $20000", "Set Savings To $20000 is next");
+            const size_t from3 = g_logs.size();
+            press(0x4);
+            check(wait_from(from3, (std::string("vimenu: money: Set Savings To: not done: ") + why).c_str()) &&
+                      logged_from(from3, "vimenu: calls 56494d4e57414c54(3, 4e20, 4e20)"),
+                  "Set Savings To: (savings, 20000) to vimenu.asi, says why");
+            // Read All Accounts: the four accounts read one after another (amount 0), one line.
+            there = go("Read All Accounts");
+            check(there, "Read All Accounts is on the Money page");
+            if (there) {
+                const size_t from4 = g_logs.size();
+                press(0x4);
+                check(wait_from(from4, "vimenu: money: Accounts: cash not read (") && logged_from(from4, ", savings not read (") &&
+                          logged_from(from4, "vimenu: calls 56494d4e57414c54(0, 0, 4e20)") && logged_from(from4, "vimenu: calls 56494d4e57414c54(3, 0, 4e20)"),
+                      "... reads cash, bank, stash and savings (amount 0) and says each in one line");
+            }
+            // The carry limit: a row in $1,000s, shown in Add Money's label and saved in vimenu.ini; Read Cash Slot Limit asks
+            // the game and offers what it says.
+            while (title(g_menu) == "MONEY" && selected(g_menu).rfind("Add Money", 0) != 0) press(0x40);
+            check(selected(g_menu) == "Add Money (Limit $20000)", "Add Money's label says the carry limit ($20000 at first)");
+            press(0x80);
+            check(selected(g_menu) == "Carry Limit ($1,000s)" && right_of_selected(g_menu).find("20") != std::string::npos, "... the Carry Limit row is next, at 20");
+            press(0x200);
+            press(0x40);
+            check(selected(g_menu) == "Add Money (Limit $25000)", "right on Carry Limit: $25,000, and Add Money says so");
+            {
+                char v[32] = {};
+                GetPrivateProfileStringA("VIMenu", "CarryLimit", "", v, sizeof(v), (g_run_dir + "vimenu.ini").c_str());
+                check(std::strcmp(v, "25000") == 0, ("... saved in vimenu.ini CarryLimit (got '" + std::string(v) + "')").c_str());
+            }
+            press(0x80);
+            press(0x100);
+            press(0x40);
+            check(selected(g_menu) == "Add Money (Limit $20000)", "left again: back to $20,000");
+            there = go("Read Cash Slot Limit");
+            check(there, "Read Cash Slot Limit is on the Money page");
+            if (there) {
+                const size_t from5 = g_logs.size();
+                press(0x4);
+                check(wait_from(from5, "vimenu: money: Cash slot limit: the game says $95000") &&
+                          g_last_args["_GET_DEFAULT_ITEM_SLOT_INFO"] == std::vector<uint64_t>{0x7C407083, 0xD74179C5, 0} &&
+                          g_last_args["_GET_ITEM_SLOT_MAX_COUNT"] == std::vector<uint64_t>{0x7C407083, 0x5EC1A55E, 0},
+                      "... asks for cash's default slot, then its limit, and shows what the game says");
+                ticks(6);
+                press(0x80);
+                check(selected(g_menu) == "Use $95000 As Carry Limit", "... then offers it as the carry limit");
+                press(0x4);
+                ticks(6);
+                while (title(g_menu) == "MONEY" && selected(g_menu).rfind("Add Money", 0) != 0) press(0x40);
+                check(selected(g_menu) == "Add Money (Limit $95000)", "Use It: the carry limit is $95,000 now");
+                there = go("Exact Amount");
+                if (there) { press(0x80); check(selected(g_menu) == "Set Cash To $20000", "Set Cash To $20000 is under the new limit"); }
+                const size_t from6 = g_logs.size();
+                press(0x4);
+                check(wait_from(from6, "vimenu: calls 56494d4e57414c54(0, 4e20, 17318)"), "... and Set Cash To sends the new limit (95000) with it");
+                wait_from(from6, "vimenu: money: Set Cash To: not done");
+                // Back to $20,000 for what follows.
+                while (title(g_menu) == "MONEY" && selected(g_menu).rfind("Carry Limit", 0) != 0) press(0x40);
+                for (int i = 0; i < 15; ++i) press(0x100);
+                check(right_of_selected(g_menu) == "< 20 >", "the Carry Limit back at 20");
+            }
         }
+        while (title(g_menu) != main_title && g_menu_shown) press(0x8);
+    }
+
+    features_checks(main_title);
+
+    // Paging, Search and Favourites on the pad: RB / LB a page of rows down / up (the title bar numbers the pages), X
+    // opens Search (on a result: goes to its page), Y pins the selected row to Favourites (vimenu.ini) and unpins it.
+    {
+        while (title(g_menu) != main_title && g_menu_shown) press(0x8);
+        auto go = [](const char *label) {
+            for (int i = 0; i < 80; ++i) {
+                if (selected(g_menu).rfind(label, 0) == 0) return true;
+                press(0x80);
+            }
+            return false;
+        };
+        auto counter = [] {
+            for (const auto &r : rows_of(g_menu))
+                if (r.band == 'T' && r.spans.size() >= 2) return r.spans[1].second;
+            return std::string();
+        };
+        auto fav = [](int i) {
+            char v[256] = {};
+            GetPrivateProfileStringA("VIMenuFavourites", ("Fav" + std::to_string(i)).c_str(), "", v, sizeof(v), (g_run_dir + "vimenu.ini").c_str());
+            return std::string(v);
+        };
+        auto made_calls = [](const std::map<std::string, int> &before) {
+            std::string made;
+            for (const auto &c : g_calls) {
+                const auto b = before.find(c.first);
+                if (c.second - (b == before.end() ? 0 : b->second) > 0 && !g_idle.count(c.first)) made += " " + c.first;
+            }
+            return made;
+        };
+        // Paging on the main menu (more rows than fit).
+        for (int i = 0; i < 40 && selected(g_menu) != first; ++i) press(0x40);
+        const int n = count_of(g_menu);
+        check(n > 10 && counter() == "1 / " + std::to_string(n) + " (1/" + std::to_string((n + 9) / 10) + ")",
+              ("the title bar numbers the pages of rows: '" + counter() + "'").c_str());
+        press(0x800);
+        check(counter().rfind("11 / ", 0) == 0 && counter().find("(2/") != std::string::npos, ("RB: a page of rows down: '" + counter() + "'").c_str());
+        check(fits(g_menu, g_menu_columns, &bad), ("every span fits its row " + bad).c_str());
+        press(0x400);
+        check(counter().rfind("1 / ", 0) == 0 && selected(g_menu) == first, ("LB: a page up again: '" + counter() + "'").c_str());
+
+        // X opens Search from any page; typing with the controller (Letter, Type It).
+        const auto before = g_calls;
+        press(0x10);
+        check(title(g_menu) == "SEARCH" || title(g_menu) == "Search", ("X opens Search: '" + title(g_menu) + "'").c_str());
+        bool there = go("Letter");
+        auto type = [&](char c) {
+            const std::string want = std::string("< ") + c + " >";
+            for (int i = 0; i < 40 && right_of_selected(g_menu) != want; ++i) press(0x200);
+            press(0x80);
+            press(0x4);
+            ticks(5);
+            press(0x40);
+        };
+        if (there) { type('g'); type('o'); type('d'); }
+        ticks(5);
+        check(there && g_menu.find("Search: god") != std::string::npos, "Letter + Type It types 'god'");
+        check(fits(g_menu, g_menu_columns, &bad), ("every span fits its row " + bad).c_str());
+        show("search for god");
+        check(made_calls(before).empty(), ("opening Search and typing calls nothing in the game:" + made_calls(before)).c_str());
+        there = there && go("God Mode");
+        check(there, "the results have God Mode (Player Options)");
+        if (there) {
+            press(0x4);
+            wait_real(900);
+            check(g_last_args["SET_ENTITY_CAN_BE_DAMAGED"] == std::vector<uint64_t>{0x1111, 0x2222, 0}, "A on the result works as on its page: God Mode on");
+            press(0x4);
+            wait_real(900);
+            check(g_last_args["SET_ENTITY_CAN_BE_DAMAGED"] == std::vector<uint64_t>{0x1111, 0x2222, 1}, "... and off");
+            // Y pins it; Favourites lists it; it is saved in vimenu.ini.
+            press(0x20);
+            ticks(5);
+            const std::string f1 = fav(1);
+            check(f1.size() > 9 && f1.substr(f1.find('|') + 1) == "God Mode", ("Y pins it: vimenu.ini [VIMenuFavourites] Fav1=" + f1).c_str());
+            check(g_menu.find("Pinned to Favourites: God Mode") != std::string::npos, "... and says so");
+            // X on the result goes to its page.
+            press(0x10);
+            ticks(5);
+            check(title(g_menu) == "PLAYER OPTIONS" && selected(g_menu) == "God Mode", ("X goes to its page: '" + title(g_menu) + "' on '" + selected(g_menu) + "'").c_str());
+            press(0x8);
+            check(title(g_menu) == "PLAYER RELATED OPTIONS", ("B from there goes up its way: '" + title(g_menu) + "'").c_str());
+        }
+        while (title(g_menu) != main_title && g_menu_shown) press(0x8);
+        there = go("Favourites");
+        if (there) press(0x4);
+        ticks(5);
+        check(there && title(g_menu) == "FAVOURITES" && selected(g_menu) == "God Mode", ("Favourites lists the pinned row: '" + selected(g_menu) + "'").c_str());
+        check(fits(g_menu, g_menu_columns, &bad), ("every span fits its row " + bad).c_str());
+        if (there && selected(g_menu) == "God Mode") {
+            press(0x4);
+            wait_real(900);
+            check(g_last_args["SET_ENTITY_CAN_BE_DAMAGED"] == std::vector<uint64_t>{0x1111, 0x2222, 0}, "A on a favourite works as on its page");
+            press(0x4);
+            wait_real(900);
+            press(0x20);
+            ticks(5);
+            check(fav(1).empty(), ("Y on a favourite unpins it (Fav1='" + fav(1) + "')").c_str());
+            check(g_menu.find("God Mode") == std::string::npos || g_menu.find("Unpinned: God Mode") != std::string::npos, "... and it leaves the page");
+        }
+        // Clear the search for what follows.
+        while (title(g_menu) != main_title && g_menu_shown) press(0x8);
+        press(0x10);
+        if (go("Clear")) press(0x4);
+        ticks(5);
+        check(g_menu.find("Search: _") != std::string::npos, "Clear empties the search");
         while (title(g_menu) != main_title && g_menu_shown) press(0x8);
     }
 

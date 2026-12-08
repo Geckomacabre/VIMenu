@@ -22,3 +22,9 @@
 #if __has_include("vi_money.hpp")
 #include "vi_money.hpp"
 #endif
+#if __has_include("vi_features.hpp") && __has_include("vi_self.hpp") && __has_include("vi_vehicle.hpp") && __has_include("vi_world.hpp")
+#include "vi_features.hpp"
+#endif
+#if __has_include("vi_menu_ux.hpp")
+#include "vi_menu_ux.hpp"
+#endif

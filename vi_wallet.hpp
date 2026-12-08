@@ -18,7 +18,10 @@
 //   getter FUN_140b7c910 adds 0x3CC9BCDC's cash too (FUN_140b1ef00 twice): that part is in no bank stack and is left as
 //   it is. FUN_140b7ca30 is the total; FUN_140b7ca60(total, cash, stash, bank) the HUD's "wallet updated" message (the
 //   game's own handler FUN_140b7c840 calls the four getters, then it).
-// The game keeps carried cash at $20,000 at most; Kerosene's cap for the bank is $999,999,999.
+// Carried cash has a limit the game raises as the story goes on ($20,000 early on); the page passes the limit to use (the
+// request's third cell, vimenu.ini CarryLimit), $20,000 when it does not. Kerosene's cap for the bank is $999,999,999.
+// Phone savings: the bank getter's second container (0x3CC9BCDC above), a currency container of its own whose cash the
+// bank total counts; set through the same walk and checks as the others (Experimental, not seen in game yet).
 #pragma once
 #include <windows.h>
 #include <algorithm>
@@ -30,9 +33,10 @@
 
 namespace vx::vi::wallet {
 
-enum bucket : uint32_t { WALLET = 0, BANK = 1, STASH = 2 };
+enum bucket : uint32_t { WALLET = 0, BANK = 1, STASH = 2, SAVINGS = 3 };
 // What a request ended with (ret[0]).
-enum result : uint32_t { OK = 0, UNSUPPORTED = 1, NO_PLAYER = 2, NOT_READY = 3, NO_CASH_ITEM = 4, INVALID = 5, FAULTED = 6, BAD_REQUEST = 7 };
+enum result : uint32_t { OK = 0, UNSUPPORTED = 1, NO_PLAYER = 2, NOT_READY = 3, NO_CASH_ITEM = 4, INVALID = 5, FAULTED = 6, BAD_REQUEST = 7,
+                         NO_ACCOUNT = 8 };
 inline const char *text(uint32_t r) {
     switch (r) {
     case OK: return "ok";
@@ -43,14 +47,15 @@ inline const char *text(uint32_t r) {
     case INVALID: return "that amount cannot be applied (it has to leave at least $1), or a cash item failed its checks";
     case FAULTED: return "the game code faulted; exact cash is off until the game restarts";
     case BAD_REQUEST: return "bad request";
+    case NO_ACCOUNT: return "the game has no such account for this character";
     }
     return "?";
 }
-constexpr int64_t wallet_cap = 20000;     // carried cash: the game's limit
+constexpr int64_t wallet_cap = 20000;     // carried cash: the game's limit early in the story (used when no limit is given)
 constexpr int64_t bank_cap = 999999999;   // bank and stash: Kerosene's (VISE's) cap
 constexpr uint32_t currency_cash = 0x7C407083u;
-constexpr uint32_t bucket_hash[3] = {0x96F2DE61u, 0x545AA73Au, 0xA1768710u};
-inline const char *bucket_name(uint32_t b) { return b == WALLET ? "cash" : b == BANK ? "bank" : "stash"; }
+constexpr uint32_t bucket_hash[4] = {0x96F2DE61u, 0x545AA73Au, 0xA1768710u, 0x3CC9BCDCu};
+inline const char *bucket_name(uint32_t b) { return b == WALLET ? "cash" : b == BANK ? "bank" : b == STASH ? "stash" : "savings"; }
 
 // RVAs (game image 1.0.2.1) and the first 12 bytes of each function used, as the image file has them.
 constexpr uint32_t info_rva = 0x0AB56E38u;            // the local player's info; +0x9C its ped handle
@@ -187,7 +192,7 @@ inline int guarded_collect(uint64_t b, uint64_t ped, uint32_t container, scan_t 
 // What one request did: the game's getters before and after (cash, bank, stash, total), the stacks, a log line.
 struct outcome {
     uint32_t result = UNSUPPORTED;
-    int64_t before = -1, after = -1; // the bucket as the game's getter reports it (stash: its first stack)
+    int64_t before = -1, after = -1; // the bucket as the game's getter reports it (stash: its first stack; savings: its stacks)
     int64_t cash = -1, bank = -1, stash = -1, total = -1;
     uint32_t stacks = 0;
     char line[400] = {};
@@ -201,10 +206,11 @@ inline void balances(uint64_t b, outcome &o) {
     }
 }
 
-// Sets bucket `bk` to exactly `v` (v >= 1; carried cash at most $20,000), or with v == 0 only reads.
-inline outcome apply(uint32_t bk, int64_t v) {
+// Sets bucket `bk` to exactly `v` (v >= 1; carried cash at most `cap`, the limit the page gives), or with v == 0 only reads.
+inline outcome apply(uint32_t bk, int64_t v, int64_t cap = wallet_cap) {
     outcome o;
-    if (bk > STASH || v < 0) { o.result = BAD_REQUEST; std::snprintf(o.line, sizeof(o.line), "bad request (bucket %u, amount %lld)", bk, static_cast<long long>(v)); return o; }
+    if (cap < 1) cap = wallet_cap;
+    if (bk > SAVINGS || v < 0) { o.result = BAD_REQUEST; std::snprintf(o.line, sizeof(o.line), "bad request (bucket %u, amount %lld)", bk, static_cast<long long>(v)); return o; }
     if (g_faulted) { o.result = FAULTED; std::snprintf(o.line, sizeof(o.line), "%s", text(FAULTED)); return o; }
     const char *why = nullptr;
     uint32_t bad = 0;
@@ -223,6 +229,7 @@ inline outcome apply(uint32_t bk, int64_t v) {
     scan.lookup = reinterpret_cast<item_lookup_fn>(b + item_lookup_rva);
     const int walked = guarded_collect(b, ped, bucket_hash[bk], &scan);
     if (walked == 3) { g_faulted = true; o.result = FAULTED; std::snprintf(o.line, sizeof(o.line), "the inventory walk faulted; off for this session"); return o; }
+    if (walked == 2) { o.result = NO_ACCOUNT; std::snprintf(o.line, sizeof(o.line), "%s: %s (container %08X)", bucket_name(bk), text(NO_ACCOUNT), bucket_hash[bk]); return o; }
     if (walked != 0) { o.result = NOT_READY; std::snprintf(o.line, sizeof(o.line), "%s", text(NOT_READY)); return o; }
     o.stacks = scan.count;
     balances(b, o);
@@ -244,8 +251,8 @@ inline outcome apply(uint32_t bk, int64_t v) {
     int64_t sum = 0;
     for (uint32_t k = 0; k < scan.count; ++k) sum += q[k];
     // What the bucket holds now as the game counts it: its getter for cash and bank (bank also counts 0x3CC9BCDC's cash,
-    // which is in no stack here: left alone), the first stack for the stash.
-    const int64_t now = bk == WALLET ? o.cash : bk == BANK ? o.bank : q[0];
+    // which is in no stack here: left alone), the first stack for the stash, every stack for savings (no getter of its own).
+    const int64_t now = bk == WALLET ? o.cash : bk == BANK ? o.bank : bk == STASH ? q[0] : sum;
     o.before = now;
     if (v == 0) {
         o.after = now;
@@ -255,7 +262,7 @@ inline outcome apply(uint32_t bk, int64_t v) {
                       static_cast<long long>(o.stash), static_cast<long long>(o.total));
         return o;
     }
-    const int64_t target = std::min(v, bk == WALLET ? wallet_cap : bank_cap);
+    const int64_t target = std::min(v, bk == WALLET ? cap : bank_cap);
     // Change the first stack by the difference. Bank / stash going down: the other stacks are lowered too (each keeps at
     // least 1) so the total is the amount.
     int64_t nq[8] = {};
@@ -285,9 +292,13 @@ inline outcome apply(uint32_t bk, int64_t v) {
     outcome r;
     balances(b, r);
     o.cash = r.cash; o.bank = r.bank; o.stash = r.stash; o.total = r.total;
-    int64_t first = -1;
+    int64_t first = -1, all = 0;
     title::peek(scan.items[0] + qty_off, &first, 8);
-    o.after = bk == WALLET ? o.cash : bk == BANK ? o.bank : first;
+    for (uint32_t k = 0; k < scan.count; ++k) {
+        int64_t sq = 0;
+        if (title::peek(scan.items[k] + qty_off, &sq, 8)) all += sq;
+    }
+    o.after = bk == WALLET ? o.cash : bk == BANK ? o.bank : bk == STASH ? first : all;
     // The HUD's "wallet updated" message only for carried cash (Kerosene: after a bank change the screens showed about
     // double while the getters read it right, so the bank is left to the game).
     const bool hud = r.result != FAULTED && bk == WALLET && guarded_hud(b, o.total, o.cash, o.stash, o.bank);

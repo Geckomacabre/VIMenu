@@ -222,8 +222,8 @@ constexpr uint64_t cash_hash = 0x4C41525043415348ull;
 constexpr uint32_t cash_offset = 0xFFFFFF09u;
 // Setting cash exactly (Money > Set Cash To / Set Bank To / Set Stash To): the game's own inventory code, called from
 // here on the script thread (vi_wallet.hpp, ported from Kerosene, MIT). The money page posts this made-up hash
-// ("VIMNWALT", vi_money.hpp wallet_set; no game native has it) with cells (bucket 0 cash / 1 bank / 2 stash, amount;
-// amount 0 only reads). ret: [0] result (vi_wallet.hpp), [1] before, [2] after, [3] stacks, [4..7] the game's cash, bank,
+// ("VIMNWALT", vi_money.hpp wallet_set; no game native has it) with cells (bucket 0 cash / 1 bank / 2 stash / 3 savings,
+// amount, and optionally the carry limit for cash; amount 0 only reads). ret: [0] result (vi_wallet.hpp), [1] before, [2] after, [3] stacks, [4..7] the game's cash, bank,
 // stash and total after. Never passed on to the game as a native.
 constexpr uint64_t wallet_hash = 0x56494D4E57414C54ull;
 constexpr uint32_t pad_lb_rb = 0x400u | 0x800u; // LARP_PAD_LEFT_SHOULDER | LARP_PAD_RIGHT_SHOULDER
@@ -652,14 +652,15 @@ struct channel_host {
     bool run_wallet(vx::tr::slot &s, uint64_t now, bool first) {
         if (first)
             g_calls.note(s, s.arg, s.argc, "", now);
-        if (s.argc != 2) {
-            log("vimenu: wallet: not run: %u cells, 2 expected (bucket, amount)", s.argc);
+        if (s.argc != 2 && s.argc != 3) {
+            log("vimenu: wallet: not run: %u cells, 2 or 3 expected (bucket, amount, carry limit)", s.argc);
             s.error = 1;
             ++b->refused;
             s.state.store(vx::tr::FAILED, std::memory_order_release);
             return false;
         }
-        const vx::vi::wallet::outcome o = vx::vi::wallet::apply(static_cast<uint32_t>(s.arg[0]), static_cast<int64_t>(s.arg[1]));
+        const int64_t cap = s.argc == 3 ? static_cast<int64_t>(s.arg[2]) : vx::vi::wallet::wallet_cap;
+        const vx::vi::wallet::outcome o = vx::vi::wallet::apply(static_cast<uint32_t>(s.arg[0]), static_cast<int64_t>(s.arg[1]), cap);
         log("vimenu: wallet: %s", o.line);
         s.ret[0] = o.result;
         s.ret[1] = static_cast<uint64_t>(o.before);
@@ -789,7 +790,7 @@ std::atomic<bool> g_key_down[256];
 bool repeats(int vk) {
     switch (vk) {
     case VK_UP: case VK_DOWN: case VK_LEFT: case VK_RIGHT: case VK_PRIOR: case VK_NEXT: case VK_BACK:
-    case VK_NUMPAD2: case VK_NUMPAD4: case VK_NUMPAD6: case VK_NUMPAD8:
+    case VK_NUMPAD2: case VK_NUMPAD4: case VK_NUMPAD6: case VK_NUMPAD8: case VK_NUMPAD9: case VK_NUMPAD3:
         return true;
     default:
         return false;
@@ -804,7 +805,7 @@ int g_nwatched = 0;
 void watch_keys() {
     const int vks[] = {VK_UP, VK_DOWN, VK_LEFT, VK_RIGHT, VK_PRIOR, VK_NEXT, VK_RETURN, VK_BACK, VK_NUMPAD0, VK_NUMPAD2,
                        VK_NUMPAD4, VK_NUMPAD5, VK_NUMPAD6, VK_NUMPAD8, VK_SPACE, VK_SHIFT, VK_CONTROL, 'W', 'A', 'S', 'D',
-                       g_open_vk};
+                       VK_HOME, VK_END, VK_INSERT, VK_F3, 'F', VK_NUMPAD9, VK_NUMPAD3, VK_NUMPAD7, VK_NUMPAD1, g_open_vk};
     g_nwatched = 0;
     for (int vk : vks) {
         if (vk <= 0 || vk >= 256) continue;
@@ -826,6 +827,9 @@ bool menu_key(int vk) {
     switch (vk) {
     case VK_UP: case VK_DOWN: case VK_LEFT: case VK_RIGHT: case VK_RETURN: case VK_BACK:
     case VK_NUMPAD0: case VK_NUMPAD2: case VK_NUMPAD4: case VK_NUMPAD5: case VK_NUMPAD6: case VK_NUMPAD8:
+    // Page up / down, first / last (numpad 9 / 3 / 7 / 1 too), pin (Insert), search (F3; Ctrl+F: key_thread).
+    case VK_PRIOR: case VK_NEXT: case VK_HOME: case VK_END: case VK_INSERT: case VK_F3:
+    case VK_NUMPAD9: case VK_NUMPAD3: case VK_NUMPAD7: case VK_NUMPAD1:
         return true;
     default:
         return false;
@@ -852,6 +856,8 @@ DWORD WINAPI key_thread(void *) {
                 g_key_presses[vk].fetch_add(1, std::memory_order_relaxed);
                 if (menu_key(vk))
                     kq_push(static_cast<uint16_t>(vk));
+                else if (vk == 'F' && (GetAsyncKeyState(VK_CONTROL) & 0x8000))
+                    kq_push(static_cast<uint16_t>(VK_F3)); // Ctrl+F: Search, as F3
                 next_repeat[vk] = now + 350;
             } else if (d && repeats(vk) && now >= next_repeat[vk]) {
                 // At most a few queued, so a long hold doesn't run on after the key is let go.
@@ -995,6 +1001,25 @@ std::vector<std::string> wrap(const std::string &text, size_t width) {
     return lines;
 }
 
+// The title bar's counter: "row / rows", and on a page longer than the rows shown the page of rows it is on
+// ("23 / 140 (3/14)"; PageUp / PageDown move a page).
+std::string counter_text(const std::vector<vx::vmenu::item> &items, int page) {
+    const int n = static_cast<int>(items.size());
+    const int sel = n ? (std::min)(vx::vmenu::g.sel[page], n - 1) : 0;
+    char c[48];
+    if (n > max_rows)
+        sprintf_s(c, "%d / %d (%d/%d)", sel + 1, n, sel / max_rows + 1, (n + max_rows - 1) / max_rows);
+    else
+        sprintf_s(c, "%d / %d", n ? sel + 1 : 0, n);
+    return c;
+}
+// The selected row's description, after a short note from Search / Favourites for a moment (pinned, went there).
+std::string desc_text(const std::vector<vx::vmenu::item> &items, int sel) {
+    std::string d = sel >= 0 && sel < static_cast<int>(items.size()) ? items[static_cast<size_t>(sel)].desc : std::string();
+    const std::string f = vx::vi::ux::flash_text();
+    return f.empty() ? d : d.empty() ? f : f + ". " + d;
+}
+
 // The selected row's description in lines, kept while the text is the same (it was wrapped again every tick).
 const std::vector<std::string> &wrapped(const std::string &text, size_t width) {
     static std::string last;
@@ -1086,9 +1111,8 @@ void draw_vmenu(const std::vector<vx::vmenu::item> &items, int page) {
     ui_rect(x0, y, W, BAR, rgba(0, 0, 0, 255));
     std::string sub_title = title(page);
     for (auto &c : sub_title) c = static_cast<char>(toupper(static_cast<unsigned char>(c)));
-    char counter[32];
-    sprintf_s(counter, "%d / %zu", items.empty() ? 0 : g.sel[page] + 1, items.size());
-    ui_text(cut(sub_title, 34), x0 + PAD, y + (BAR - FS) / 2, FS, 1, rgba(93, 182, 229), 0);
+    const std::string counter = counter_text(items, page);
+    ui_text(cut(sub_title, 44 - (std::min<size_t>)(counter.size(), 20)), x0 + PAD, y + (BAR - FS) / 2, FS, 1, rgba(93, 182, 229), 0);
     ui_text(counter, x0 + W - PAD, y + (BAR - FS) / 2, FS, 0, rgba(255, 255, 255), 2);
     y += BAR;
     // Rows: at most 10, scrolled to keep the selection in view.
@@ -1162,9 +1186,9 @@ void draw_vmenu(const std::vector<vx::vmenu::item> &items, int page) {
         y += 26;
     }
     // Description: a thin black line, then the text on a dark box.
-    if (sel < static_cast<int>(items.size()) && !items[sel].desc.empty()) {
+    if (const std::string d = desc_text(items, sel); !d.empty()) {
         y += 4;
-        const auto &lines = wrapped(items[sel].desc, 46);
+        const auto &lines = wrapped(d, 46);
         const int n = (std::min)(static_cast<int>(lines.size()), 5);
         ui_rect(x0, y, W, 3, rgba(0, 0, 0, 255));
         ui_rect(x0, y + 3, W, 12 + n * 27.f, rgba(0, 0, 0, 170));
@@ -1198,11 +1222,10 @@ void draw_panel(const std::vector<vx::vmenu::item> &items, int page) {
     std::string sub_title = title(page);
     for (auto &c : sub_title)
         c = static_cast<char>(toupper(static_cast<unsigned char>(c)));
-    char counter[32];
-    sprintf_s(counter, "%d / %zu", items.empty() ? 0 : g.sel[page] + 1, items.size());
+    const std::string counter = counter_text(items, page);
     out += "\nT";
-    span(out, 0, "#5db6e5", cut(sub_title, columns - std::strlen(counter) - 2));
-    span(out, columns - std::strlen(counter), "t", counter);
+    span(out, 0, "#5db6e5", cut(sub_title, columns - counter.size() - 2));
+    span(out, columns - counter.size(), "t", counter);
     // Rows (at most max_rows, scrolled to keep the selection in view).
     int &top = g.top[page];
     const int sel = g.sel[page];
@@ -1245,10 +1268,10 @@ void draw_panel(const std::vector<vx::vmenu::item> &items, int page) {
         span(out, 0, "d", std::string(top > 0 ? "^ " : "  ") + (top + max_rows < static_cast<int>(items.size()) ? "v more" : ""));
     }
     // Description.
-    if (sel < static_cast<int>(items.size()) && !items[sel].desc.empty()) {
+    if (const std::string d = desc_text(items, sel); !d.empty()) {
         out += "\nR";
         int n = 0;
-        for (const auto &line : wrapped(items[sel].desc, columns)) {
+        for (const auto &line : wrapped(d, columns)) {
             if (++n > 5) break;
             out += "\nP";
             span(out, 0, "t", line);
@@ -1355,6 +1378,12 @@ vx::vmenu::key key_of(int vk) {
     case VK_RIGHT: case VK_NUMPAD6: return K_RIGHT;
     case VK_RETURN: case VK_NUMPAD5: return K_SELECT;
     case VK_BACK: case VK_NUMPAD0: return K_BACK;
+    case VK_PRIOR: case VK_NUMPAD9: return K_PGUP;
+    case VK_NEXT: case VK_NUMPAD3: return K_PGDN;
+    case VK_HOME: case VK_NUMPAD7: return K_HOME;
+    case VK_END: case VK_NUMPAD1: return K_END;
+    case VK_INSERT: return K_PIN;
+    case VK_F3: return K_SEARCH;
     default: return K_NONE;
     }
 }
@@ -1380,7 +1409,9 @@ void queue_menu_keys(uint32_t pad) {
     const uint32_t down_now = pad & ~g.last_pad;
     g.last_pad = pad;
     const struct { uint32_t bit; key k; } buttons[] = {{vx::pad_up, K_UP}, {vx::pad_down, K_DOWN}, {vx::pad_left, K_LEFT},
-                                                       {vx::pad_right, K_RIGHT}, {vx::pad_a, K_SELECT}, {vx::pad_b, K_BACK}};
+                                                       {vx::pad_right, K_RIGHT}, {vx::pad_a, K_SELECT}, {vx::pad_b, K_BACK},
+                                                       {vx::pad_lb, K_PGUP}, {vx::pad_rb, K_PGDN}, {vx::pad_x, K_SEARCH},
+                                                       {vx::pad_y, K_PIN}};
     for (const auto &b : buttons)
         if (down_now & b.bit)
             menu_key_in(b.k, false);
@@ -1516,6 +1547,24 @@ void menu_frame() {
             const int n = static_cast<int>(items.size());
             if (k == K_UP) { if (n) sel = (sel - 1 + n) % n; continue; }
             if (k == K_DOWN) { if (n) sel = (sel + 1) % n; continue; }
+            // A page of rows at a time (numbered in the title bar), or the first / last row.
+            if (k == K_PGUP || k == K_PGDN || k == K_HOME || k == K_END) {
+                if (!n) continue;
+                const int at = (std::min)(sel, n - 1) / max_rows;
+                sel = k == K_HOME ? 0 : k == K_END ? n - 1 : k == K_PGUP ? (std::max)(0, (at - 1) * max_rows) : (std::min)(n - 1, (at + 1) * max_rows);
+                g.top[page] = (sel / max_rows) * max_rows;
+                continue;
+            }
+            if (k == K_PIN) {
+                vx::vi::ux::pin(page, items, sel);
+                g_items_fresh = 3;
+                continue;
+            }
+            if (k == K_SEARCH) {
+                vx::vi::ux::search_key(page, sel);
+                acts = true;
+                break;
+            }
             if (k == K_BACK) {
                 if (g.stack.size() > 1) g.stack.pop_back(); else { g.open = false; log("vimenu: menu closed"); }
                 break;
@@ -1554,10 +1603,12 @@ void menu_frame() {
     // After closing, the title still gets nothing until the keys and buttons that drove the menu are let go.
     if (g_swallow) {
         const key_state &k = keys();
-        const uint32_t buttons = vx::pad_up | vx::pad_down | vx::pad_left | vx::pad_right | vx::pad_a | vx::pad_b | g_open_pad;
+        const uint32_t buttons = vx::pad_up | vx::pad_down | vx::pad_left | vx::pad_right | vx::pad_a | vx::pad_b | vx::pad_x |
+                                 vx::pad_y | vx::pad_lb | vx::pad_rb | g_open_pad;
         bool held = (!g_kb_menu && (pad & buttons) != 0) || k.down[g_open_vk];
         for (int vk : {VK_UP, VK_DOWN, VK_LEFT, VK_RIGHT, VK_RETURN, VK_BACK, VK_NUMPAD0, VK_NUMPAD2, VK_NUMPAD4, VK_NUMPAD5,
-                       VK_NUMPAD6, VK_NUMPAD8})
+                       VK_NUMPAD6, VK_NUMPAD8, VK_PRIOR, VK_NEXT, VK_HOME, VK_END, VK_INSERT, VK_F3, VK_NUMPAD9, VK_NUMPAD3,
+                       VK_NUMPAD7, VK_NUMPAD1})
             held |= k.down[vk];
         g_swallow = held;
     }

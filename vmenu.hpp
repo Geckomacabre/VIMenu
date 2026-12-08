@@ -271,7 +271,7 @@ inline std::vector<item> build(int page) {
             v.push_back(sub("VX Patrol (Police)", "Go on duty: calls, traffic stops, arrests.", POLICE));
         v.push_back(sub("Classic Pages", "The first VX menu's pages. Most of what they do is in the pages above; some is only here "
                         "(outfit scanner, camera view modes, cutscene models, Clear Area).", CLASSIC));
-        static const char *const order[] = {"Player Related Options", "Vehicle Related Options", "Teleport Options", "Money", "Cheat Codes",
+        static const char *const order[] = {"Search", "Favourites", "Player Related Options", "Vehicle Related Options", "Teleport Options", "Money", "Cheat Codes",
                                             "No Clip", "Emotes", "World Related Options", "Prop Spawner", "Filmmaker",
                                             "VX Patrol (Police)", "Display Settings", "Misc Settings", "Controller Controls The Menu",
                                             "Developer Features", "About", "Classic Pages"};
@@ -666,7 +666,8 @@ inline std::vector<item> build(int page) {
 
 // ---------------------------------------------------------------- input
 
-enum key { K_NONE, K_UP, K_DOWN, K_LEFT, K_RIGHT, K_SELECT, K_BACK };
+enum key { K_NONE, K_UP, K_DOWN, K_LEFT, K_RIGHT, K_SELECT, K_BACK,
+           K_PGUP, K_PGDN, K_HOME, K_END, K_PIN, K_SEARCH }; // the last six: vimenu.asi only (vi_menu_ux.hpp)
 
 // One navigation key this frame (with repeat for held arrows), from the keyboard or the pad.
 inline key read_key(reshade::api::effect_runtime *rt, uint32_t pad) {
@@ -856,7 +857,7 @@ inline void frame(reshade::api::effect_runtime *rt, uint32_t pad) {
     case K_BACK:
         if (g.stack.size() > 1) g.stack.pop_back(); else g.open = false;
         break;
-    case K_NONE: break;
+    default: break;
     }
     if (g.open) {
         const int now_page = g.stack.back();
