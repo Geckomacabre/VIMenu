@@ -8,9 +8,10 @@
 // scripts, argument values copied from real call sites) run without Experimental; natives from natives_more.hpp
 // (slot counts derived, source "derived") and guessed argument values only run with Experimental on. The guard is in
 // fire()/ask() themselves, so a toggle left on stops calling a derived native when Experimental goes off.
-// Not offered (no native on this build): plate text/style, mod kits/upgrade slots, liveries, extras, wheel type/rims,
+// Not offered (no native on this build): plate style, mod kits/upgrade slots, liveries, extras, wheel type/rims,
 // stance, xenon/headlight colour, tyre smoke, turbulence, radio, blips, horn tunes, torque multiplier. Paint, neon colour,
-// window tint and styling are the game's look recipes (see add_recipe below).
+// window tint and styling are the game's look recipes (see add_recipe below). The plate's text goes through the game's own
+// plate functions (vi_addr.hpp, Licence Plate).
 // GET_CLOSEST_VEHICLE is not used (flags 70 froze the game); GET_PED_NEARBY_VEHICLES writes a VM array (not used).
 //
 // Page ids 400-699 (vmenu.hpp "VI Menu modules").
@@ -29,6 +30,7 @@
 #include <vector>
 #include "vmenu.hpp"
 #include "natives_any.hpp"
+#include "vi_addr.hpp"
 // The map's places and the vehicle look recipes: game-derived, so not in the public source. Without the file the
 // Map categories and the look lists are left out.
 #if __has_include("vi_vehicle_data.hpp")
@@ -375,6 +377,16 @@ inline constexpr nat::native recipe_in_category = {"_GET_VEHICLE_RECIPE_IN_CATEG
 // call it beside the alarm natives (0x6823303D69F9EE39.ysc.cs:241131 after IS_VEHICLE_ALARM_ACTIVATED,
 // 0x03A7BC8409368B54.ysc.cs:137917 with SET_VEHICLE_ALARM(v, 0)), so it may not be about neons at all. Low confidence.
 inline constexpr nat::native neon_suppress = {"SUPPRESS_NEONS_ON_VEHICLE", 0x2D3301DFFC5A2B99ull, 0x04A959E0u, 3, 0, "0x6823303D69F9EE39.ysc.cs:241131"};
+// Neon tubes one by one: native 0x10BB3CFC3250A9D5 (VISE calls it SET_VEHICLE_DAMAGE_SCALES). Its handler
+// (image+0x4A927B0) passes the vehicle and four cells, each made 0 or 1, to image+0x4A9E430: that copies the vehicle's
+// light state (36 bytes from +0x278 of its lights record), puts the four into the bytes at +0x280..+0x283 and hands the
+// state to the lights' apply function (image+0xFB00B0), as the headlights (+0x278) and full beam (+0x279) setters next
+// to it do. Four on/off bytes in the light state are taken to be the neon tubes; which byte is which side is not known.
+inline constexpr nat::native neon_tubes = {"neon tubes (4 on/off cells)", 0x10BB3CFC3250A9D5ull, 0x04A927B0u, 6, 0, "image+0x4A9E430"};
+// Licence Plate (vi_addr.hpp, run by vimenu.asi with the game's own functions): a made-up hash the asi takes itself.
+// Cells (op, vehicle, vehicle, 0); the plate text in the slot's text. ret[0] vi_addr.hpp result, [1] / [2] the plate's
+// 8 characters before / after.
+inline constexpr nat::native addr_req = {"vimenu: plate text (the game's own plate functions)", addr::request_hash, 0, 4, 3, "vimenu"};
 
 // The one RGB setter in the vehicle block: 0xF572D40E6E37C972(entity, r, g, b), handler 0x4A90010 -> 0x4AA19C0. It
 // resolves the entity (0xD35050, as the recipe natives), takes component 0x15 of [object+0x28] (0x4F56F90), refuses any
@@ -1091,6 +1103,7 @@ struct options {
     float rainbow_secs = 3.0f;
     int tint_r = 216, tint_g = 136, tint_b = 191;
     bool neon_on = false, fullbeam = false, interior = false;
+    bool neon_tube[4] = {true, true, true, true};
     int lights = 0;
     bool bp_tyres = false, drift_tyres = false;
     bool extra_off[15] = {};
@@ -1406,7 +1419,8 @@ inline void page_vopt(std::vector<item> &v, bool p, bool x) {
                            "Seats somebody else is in are skipped.", [] { g_seat.start(); }, c));
     v.push_back(vm::sub("Modifications", "The game's styling packs and window tint for this vehicle.", P_MODS));
     v.push_back(vm::sub("Colours", "Paint this vehicle with the game's paint recipes.", P_COLOURS));
-    v.push_back(vm::sub("Neon Lights", "Neon colour, and the neons on or off.", P_NEON));
+    v.push_back(vm::sub("Neon Lights", "Neon colour, the neons on or off, and each tube on its own.", P_NEON));
+    v.push_back(vm::sub("Licence Plate", "Set the plate's text, or a random plate (Experimental).", P_PLATE));
     v.push_back(vm::sub("Headlights", "Lights mode, full beam, interior light.", P_LIGHTS));
     v.push_back(vm::sub("Wheels & Tyres", "Bulletproof tyres and drift tyres.", P_WHEELS));
     v.push_back(vm::sub("Doors", "Open, close and remove this vehicle's doors.", P_DOORS));
@@ -1428,11 +1442,11 @@ inline void page_vopt(std::vector<item> &v, bool p, bool x) {
     v.push_back(vm::sub("Damage", "Wreck the engine, nurse it back, and burst or fix the tyres.", P_DAMAGE));
     v.push_back(vm::check("Delete Removed Doors", "When on, a door you rip off with Remove Door vanishes instead of being left lying in the road.",
                           &o.delete_doors));
-    // The pages that could never do anything (Liveries, Extras, Licence Plate, and the rims row of Wheels & Tyres), as one
-    // line at the end; their pages stay registered (not_in_game) but are not linked.
-    v.push_back(vm::button("Not In VI: Liveries, Extras, Plates, Rims", "GTA VI has no way for scripts to change a vehicle's "
-                           "livery, extras, plate text or style, rims, wheel type or tyre smoke. The game's looks are recipes: see "
-                           "Colours, Modifications and Neon Lights.", {}, false));
+    // The pages that could never do anything (Liveries, Extras, and the rims row of Wheels & Tyres), as one line at the
+    // end; their pages stay registered (not_in_game) but are not linked.
+    v.push_back(vm::button("Not In VI: Liveries, Extras, Rims", "GTA VI has no way for scripts to change a vehicle's "
+                           "livery, extras, plate style, rims, wheel type or tyre smoke. The game's looks are recipes: see "
+                           "Colours, Modifications and Neon Lights. The plate's text: see Licence Plate.", {}, false));
 }
 
 // A god mode part switched off while god mode is on: take everything back off, the rest is put on again at once.
@@ -1664,6 +1678,13 @@ inline void neon_changed() {
     }
     vlog(what + " (no read-back exists for it)");
 }
+inline void neon_tubes_changed() {
+    const ent c = car();
+    if (!c.ok()) return;
+    fire_n(&neon_tubes, {c.a, c.b, b64(o.neon_tube[0]), b64(o.neon_tube[1]), b64(o.neon_tube[2]), b64(o.neon_tube[3])}, true);
+    vlog(std::string("Neon tubes ") + (o.neon_tube[0] ? "1" : "-") + (o.neon_tube[1] ? "2" : "-") + (o.neon_tube[2] ? "3" : "-") +
+         (o.neon_tube[3] ? "4" : "-") + ": 0x10BB3CFC3250A9D5(vehicle, 4 on/off) (no read-back exists for it)");
+}
 inline void page_neon(std::vector<item> &v, bool p, bool x) {
     (void)p; (void)x;
     status_item(v);
@@ -1674,6 +1695,70 @@ inline void page_neon(std::vector<item> &v, bool p, bool x) {
     v.push_back(vm::check("Rainbow Neon", "Cycles the neon colours.", &o.rainbow_neon, [] {
         vlog(std::string("Rainbow Neon ") + (o.rainbow_neon ? "on: a neon recipe added every few seconds" : "off"));
     }, in_car()));
+    // Each tube on its own (neon_tubes): all four sent on every change.
+    static const char *const tube_names[4] = {"Neon Tube 1", "Neon Tube 2", "Neon Tube 3", "Neon Tube 4"};
+    for (int i = 0; i < 4; ++i)
+        v.push_back(vm::check(tube_names[i], std::string("Four on/off switches in the vehicle's light state, taken to be the neon tubes "
+                              "(a guess from the game's code; which one is which side is not known). Each change sends all four, the "
+                              "others as their rows show (on at first). Neon Lights must be on. Not yet tried in the game.") + vm::exp_note,
+                              &o.neon_tube[i], neon_tubes_changed, in_car() && x));
+}
+
+// Licence Plate: the text from the clipboard (A-Z, 0-9 and spaces, at most 8), or a random plate as the game makes one,
+// through vi_addr.hpp (vimenu.asi). The result and the plate's text before and after go to Status and the log.
+inline std::string plate_clipboard() {
+    std::string s;
+    if (!OpenClipboard(nullptr)) return s;
+    if (HANDLE h = GetClipboardData(CF_TEXT)) {
+        if (const char *p = static_cast<const char *>(GlobalLock(h))) {
+            s.assign(p, strnlen(p, 60));
+            GlobalUnlock(h);
+        }
+    }
+    CloseClipboard();
+    while (!s.empty() && (s.back() == '\r' || s.back() == '\n' || s.back() == '\t' || s.back() == ' ')) s.pop_back();
+    return s;
+}
+inline bool g_plate_busy = false;
+inline void plate_request(uint32_t op, const std::string &text, const char *what) {
+    const ent c = car();
+    if (!c.ok()) { note("Not in a vehicle."); return; }
+    if (!exp_on()) { note("Turn on Experimental Features first."); return; }
+    const std::string label = what;
+    const int slot = tn::g_ch.post(&addr_req, {op, c.a, c.b, 0}, text.empty() ? nullptr : text.c_str(), -1);
+    if (slot < 0) { note(label + ": not sent (the channel is busy or missing)."); return; }
+    g_plate_busy = true;
+    g_asks.push_back({slot, [label](bool ok, const uint64_t *r) {
+        g_plate_busy = false;
+        if (!ok) { note(label + ": refused."); vlog(label + ": the request was refused"); return; }
+        char was[addr::plate_chars + 1], now[addr::plate_chars + 1];
+        addr::unpack(r[1], was);
+        addr::unpack(r[2], now);
+        const uint32_t res = static_cast<uint32_t>(r[0]);
+        std::string s = label + ": ";
+        if (res == addr::OK || res == addr::NOT_KEPT) s += std::string("\"") + was + "\" -> \"" + now + "\"";
+        if (res != addr::OK) s += std::string(res == addr::NOT_KEPT ? " (" : "") + addr::text(res) + (res == addr::NOT_KEPT ? ")" : "");
+        note(s);
+        vlog(s + " (the log's \"vimenu: addr:\" line says more)");
+    }});
+}
+inline void page_plate(std::vector<item> &v, bool p, bool x) {
+    (void)p;
+    status_item(v);
+    need_car_item(v);
+    const bool can = in_car() && x && !g_plate_busy;
+    v.push_back(vm::button("Set Plate From Clipboard", std::string("Copy the text (A-Z, 0-9 and spaces, up to 8), then press this: "
+                           "the plate is rebuilt with it, the way the game makes a new plate, and read back. Not yet tried in the "
+                           "game.") + vm::exp_note, [] {
+        const std::string t = plate_clipboard();
+        char want[addr::plate_chars + 1];
+        if (addr::plate_text(t.c_str(), want) == 0) { note("Set Plate: copy some letters or digits first."); return; }
+        plate_request(addr::PLATE_SET, want, "Set Plate");
+    }, can));
+    v.push_back(vm::button("Random Plate", std::string("A new random plate, made by the game's own function for it, then read back. "
+                           "Not yet tried in the game.") + vm::exp_note, [] { plate_request(addr::PLATE_RANDOM, "", "Random Plate"); }, can));
+    v.push_back(vm::button("Read Plate", std::string("Shows the plate's text in Status.") + vm::exp_note,
+                           [] { plate_request(addr::PLATE_READ, "", "Read Plate"); }, can));
 }
 
 inline void page_lights(std::vector<item> &v, bool p, bool x) {
@@ -2262,7 +2347,7 @@ inline bool reg_pages = [] {
     reg(P_NEON, "Vehicle Neon Lights", page_neon);
     reg(P_LIGHTS, "Vehicle Headlights", page_lights);
     reg(P_WHEELS, "Vehicle Wheels & Tyres", page_wheels);
-    reg(P_PLATE, "Vehicle Licence Plate", [](std::vector<item> &v, bool, bool) { not_in_game(v, "the plate's text or style"); });
+    reg(P_PLATE, "Vehicle Licence Plate", page_plate);
     reg(P_DOORS, "Vehicle Doors", [](std::vector<item> &v, bool, bool) { page_doors(v, 0); });
     reg(P_WINDOWS, "Vehicle Windows", [](std::vector<item> &v, bool, bool x) { page_windows(v, 0, x); });
     reg(P_GOD, "Vehicle God Mode Options", page_god);

@@ -1064,11 +1064,16 @@ struct env_state {
     vec reveal_at;
     int gravity = 0;
     float waves = 1.0f, water = 0.0f;
+    float sea = 0.0f; // Sea Level: metres added to the game's water heights
     bool trains = true, road_pop = true;
     bool hide_fow = false, hide_fow_was = false; // Show Whole Map
     DWORD hide_fow_at = 0;
 };
 inline env_state E;
+// Sea Level: native 0x0E6AB09603F21411 (_SET_SEA_LEVEL_OFFSET; VISE: _SET_GLOBAL_WATER_HEIGHT_OFFSET). Its body
+// (image+0x4AA1D90) stores the float at image+0xA91D744; the game's water code adds that number to every water height it
+// works out (next to the water manager at image+0x92DB3B0) and nothing else writes it. 0 is the game's own sea.
+inline constexpr nat::native sea_level = {"_SET_SEA_LEVEL_OFFSET", 0x0E6AB09603F21411ull, 0x04A8FAF0u, 1, 0, "image+0x4AA1D90"};
 constexpr int reveal_n = 49;          // 49 x 49 points
 constexpr float reveal_step = 250.0f; // 12 km square around where you started it
 
@@ -2058,6 +2063,14 @@ inline void page_env(std::vector<vm::item> &v, bool p, bool x) {
                             [] { call("SET_CALMED_WAVE_HEIGHT_SCALER", args().f(E.waves)); }));
     v.push_back(vm::fslider("Water Override Strength", xnote(""), &E.water, 0.0f, 1.0f, 0.1f,
                             [] { call("WATER_OVERRIDE_SET_STRENGTH", args().f(E.water)); }));
+    vm::item sea = vm::fslider("Sea Level", xnote("Floods or drains the sea: metres added to every water height the game works out "
+                           "(0 = the game's own sea; -50 to +120). Stays until you set it back to 0 or restart. Not yet tried "
+                           "in the game."), &E.sea, -50.0f, 120.0f, 1.0f, [] {
+        if (g_m.experimental && call(&sea_level, {f32(E.sea)}) && g_log)
+            g_log(("vimenu: world: Sea Level " + std::to_string(static_cast<int>(E.sea)) + " m (_SET_SEA_LEVEL_OFFSET)").c_str());
+    });
+    sea.enabled = g_m.experimental;
+    v.push_back(sea);
     (void)x;
 }
 

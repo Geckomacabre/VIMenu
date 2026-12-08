@@ -35,6 +35,7 @@
 #include "../vmenu.hpp"
 #include "../vi_modules.hpp"
 #include "../vi_wallet.hpp"
+#include "../vi_addr.hpp"
 #include "larp_api.h"
 
 namespace vx_asi {
@@ -226,6 +227,11 @@ constexpr uint32_t cash_offset = 0xFFFFFF09u;
 // amount, and optionally the carry limit for cash; amount 0 only reads). ret: [0] result (vi_wallet.hpp), [1] before, [2] after, [3] stacks, [4..7] the game's cash, bank,
 // stash and total after. Never passed on to the game as a native.
 constexpr uint64_t wallet_hash = 0x56494D4E57414C54ull;
+// Licence Plate text, Random Plate and Body Scale: the game's own functions, called from here on the script thread
+// (vi_addr.hpp). The pages post this made-up hash ("VIMNADDR"; no game native has it) with cells (op, the vehicle's 2
+// cells, the scale's float bits) and the plate text in the slot's text. ret: [0] result (vi_addr.hpp), [1] before,
+// [2] after. Never passed on to the game as a native.
+constexpr uint64_t addr_hash = vx::vi::addr::request_hash;
 constexpr uint32_t pad_lb_rb = 0x400u | 0x800u; // LARP_PAD_LEFT_SHOULDER | LARP_PAD_RIGHT_SHOULDER
 const wrapper_route *route_of(uint64_t hash) {
     for (const auto &r : wrapper_routes)
@@ -529,6 +535,8 @@ struct channel_host {
             return run_cash(s, now, first);
         if (s.hash == wallet_hash)
             return run_wallet(s, now, first);
+        if (s.hash == addr_hash)
+            return run_addr(s, now, first);
         if (const char *name = async_name(s.hash)) {
             const wrapper_route *route = route_of(s.hash);
             if (route && larp_has_script_call(g_larp))
@@ -670,6 +678,37 @@ struct channel_host {
         s.ret[5] = static_cast<uint64_t>(o.bank);
         s.ret[6] = static_cast<uint64_t>(o.stash);
         s.ret[7] = static_cast<uint64_t>(o.total);
+        ++s.calls;
+        ++b->calls;
+        return true;
+    }
+
+    // Plate text, Random Plate, Body Scale (addr_hash above): vi_addr.hpp's checks, the game's functions, read back,
+    // logged. Always DONE (the result in ret[0]) unless the request itself is malformed (FAILED, error 1).
+    bool run_addr(vx::tr::slot &s, uint64_t now, bool first) {
+        char text[vx::tr::text + 1];
+        std::memcpy(text, s.txt, vx::tr::text);
+        text[vx::tr::text] = '\0';
+        if (first) {
+            g_calls.note(s, s.arg, s.argc, text, now);
+            if (s.argc >= 1 && s.arg[0] == vx::vi::addr::PLATE_SET)
+                log("vimenu: addr: plate text asked: \"%.40s\"", text);
+        }
+        if (s.argc != 4) {
+            log("vimenu: addr: not run: %u cells, 4 expected (op, vehicle, vehicle, scale)", s.argc);
+            s.error = 1;
+            ++b->refused;
+            s.state.store(vx::tr::FAILED, std::memory_order_release);
+            return false;
+        }
+        const vx::vi::addr::outcome o =
+            vx::vi::addr::apply(static_cast<uint32_t>(s.arg[0]), s.arg[1], s.arg[2], s.arg[3], text);
+        log("vimenu: addr: %s", o.line);
+        for (int i = 0; i < vx::tr::rets; ++i)
+            s.ret[i] = 0;
+        s.ret[0] = o.result;
+        s.ret[1] = o.before;
+        s.ret[2] = o.after;
         ++s.calls;
         ++b->calls;
         return true;

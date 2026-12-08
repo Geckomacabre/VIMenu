@@ -20,6 +20,7 @@
 #include "../../natives.hpp"
 #include "../../trainer.h"
 #include "../larp_api.h"
+#pragma comment(lib, "user32.lib") // the clipboard (Licence Plate check)
 
 namespace {
 
@@ -90,6 +91,10 @@ const char *name_of(uint64_t h) {
     if (h == 0x86C2F731EA528E4Dull) return "_ABSOLVE_PED_CRIMES";
     if (h == 0x26C0FED09E467C98ull) return "_DISCARD_CRIMES_OF_PED";
     if (h == 0x1B95E258670B3C14ull) return "SET_MINIMAP_HIDE_FOW";
+    // The rows next to the plate and body requests (vi_vehicle.hpp neon_tubes, vi_self.hpp height_cm, vi_world.hpp sea_level).
+    if (h == 0x10BB3CFC3250A9D5ull) return "NEON_TUBES";
+    if (h == 0x895DCFB4698674C9ull) return "HEIGHT_CM";
+    if (h == 0x0E6AB09603F21411ull) return "_SET_SEA_LEVEL_OFFSET";
     return nullptr;
 }
 uint64_t hash_of(const char *name) {
@@ -143,6 +148,8 @@ uint64_t *native_call() {
     ++g_calls[name];
     g_last_args[name] = g_args;
     if (features_answer(name)) return g_ret;
+    // The height native: 1 (the game's height table has it) for 177 cm only.
+    if (name == "HEIGHT_CM") { g_ret[0] = g_args.size() == 3 && g_args[2] == 177 ? 1 : 0; return g_ret; }
     if (name == "PLAYER_PED_ID") { g_ret[0] = 0x1111; g_ret[1] = 0x2222; }
     else if (name == "GET_ID_OF_THIS_THREAD") { g_ret[0] = static_cast<uint64_t>(static_cast<int64_t>(g_tid)); }
     else if (name == "VI_GET_SECONDARY_PLAYER_PED") { g_ret[0] = 0x7777; g_ret[1] = 0x8888; }
@@ -1971,6 +1978,207 @@ int main(int argc, char **argv) {
         ticks(5);
         check(g_menu.find("Search: _") != std::string::npos, "Clear empties the search");
         while (title(g_menu) != main_title && g_menu_shown) press(0x8);
+    }
+
+    // Licence Plate, neon tubes, Height, Body Scale and Sea Level (Experimental). The plate and Body Scale go to vimenu.asi as
+    // the made-up hash 0x56494D4E41444452 (vi_addr.hpp: the game's own functions, each checked by its bytes first), never to
+    // the game as a native. Without the game image they say why; with it every function's bytes (and the whole Random
+    // Plate function) are checked and they stop at "no player" (the mapped image never ran) before any game code runs; one
+    // changed byte and they refuse, naming the RVA. Neon tubes, Height and Sea Level are natives: their cells are checked.
+    {
+        while (title(g_menu) != main_title && g_menu_shown) press(0x8);
+        auto go = [](const char *label) {
+            for (int i = 0; i < 80; ++i) {
+                if (selected(g_menu).rfind(label, 0) == 0) return true;
+                press(0x80);
+            }
+            return false;
+        };
+        auto logged_from = [](size_t from, const char *t) {
+            for (size_t i = from; i < g_logs.size(); ++i)
+                if (g_logs[i].find(t) != std::string::npos) return true;
+            return false;
+        };
+        auto wait_from = [&](size_t from, const char *t) { for (int i = 0; i < 40 && !logged_from(from, t); ++i) wait_real(100); return logged_from(from, t); };
+        const char *no_image = "vimenu: addr: not available: the game image (larp-image-b99f876b74d4a77f.dll) is not loaded";
+        const char *stopped = g_image ? "vimenu: addr: no player character right now" : no_image;
+        const char *stop_note = g_image ? "no player character right now" : "not available on this game image";
+        const uint64_t addr = 0x56494D4E41444452ull;
+        bool was_on = false;
+        bool there = go("Misc Settings");
+        if (there) { press(0x4); there = go("Experimental Features"); }
+        if (there) { was_on = right_of_selected(g_menu) == "[x]"; if (!was_on) press(0x4); }
+        check(there && right_of_selected(g_menu) == "[x]", "Experimental Features on for the plate, body and sea rows");
+        while (title(g_menu) != main_title && g_menu_shown) press(0x8);
+
+        // Sea Level: _SET_SEA_LEVEL_OFFSET(metres).
+        there = go("Misc Settings");
+        if (there) { press(0x4); there = go("Population & Environment"); }
+        if (there) { press(0x4); there = go("Sea Level"); }
+        check(there, "Misc Settings > Population & Environment > Sea Level is there");
+        if (there) {
+            const size_t from = g_logs.size();
+            press(0x200);
+            wait_real(600);
+            check(g_last_args["_SET_SEA_LEVEL_OFFSET"] == std::vector<uint64_t>{f32(1.0f)} && logged_from(from, "vimenu: world: Sea Level 1 m"),
+                  "right on Sea Level: _SET_SEA_LEVEL_OFFSET(1.0), logged");
+            press(0x100);
+            wait_real(600);
+            check(g_last_args["_SET_SEA_LEVEL_OFFSET"] == std::vector<uint64_t>{f32(0.0f)}, "... and left: back to 0 (the game's sea)");
+        }
+        while (title(g_menu) != main_title && g_menu_shown) press(0x8);
+
+        // Licence Plate and neon tubes, in a car.
+        g_in_car = true;
+        wait_real(800);
+        there = go("Vehicle Related Options");
+        if (there) { press(0x4); there = go("Vehicle Options"); }
+        if (there) { press(0x4); there = go("Licence Plate"); }
+        if (there) { press(0x4); there = go("Set Plate From Clipboard"); }
+        check(there, "Vehicle Options > Licence Plate > Set Plate From Clipboard is there");
+        if (there) {
+            // The clipboard is put back as it was afterwards.
+            std::string kept;
+            if (OpenClipboard(nullptr)) {
+                if (HANDLE h = GetClipboardData(CF_TEXT))
+                    if (const char *t = static_cast<const char *>(GlobalLock(h))) { kept = t; GlobalUnlock(h); }
+                CloseClipboard();
+            }
+            auto set_clip = [](const std::string &t) {
+                if (!OpenClipboard(nullptr)) return false;
+                EmptyClipboard();
+                HGLOBAL m = GlobalAlloc(GMEM_MOVEABLE, t.size() + 1);
+                if (m) {
+                    std::memcpy(GlobalLock(m), t.c_str(), t.size() + 1);
+                    GlobalUnlock(m);
+                    if (!SetClipboardData(CF_TEXT, m)) GlobalFree(m);
+                }
+                CloseClipboard();
+                return m != nullptr;
+            };
+            check(set_clip("vi 2026!"), "the clipboard holds \"vi 2026!\"");
+            size_t from = g_logs.size();
+            press(0x4);
+            check(wait_from(from, "vimenu: addr: plate text asked: \"VI 2026 \"") && logged_from(from, "vimenu: calls 56494d4e41444452(1, 3333, 4444, 0)"),
+                  "Set Plate From Clipboard: (set, the car) to vimenu.asi with the text made plate-ready (\"VI 2026 \"), logged");
+            check(wait_from(from, stopped), (std::string("... vimenu.asi says why it stopped: ") + stopped).c_str());
+            wait_real(300);
+            check(wait_from(from, (std::string("vimenu: vehicle look: Set Plate: ") + stop_note).c_str()), "... and Status says so (logged)");
+            check(!g_hashes.count(addr), "... the made-up hash never reaches the game as a native");
+            press(0x80);
+            check(selected(g_menu).rfind("Random Plate", 0) == 0, "Random Plate is next");
+            from = g_logs.size();
+            press(0x4);
+            check(wait_from(from, "vimenu: calls 56494d4e41444452(2, 3333, 4444, 0)") && wait_from(from, stopped), "Random Plate: (random, the car) to vimenu.asi, says why it stopped");
+            if (g_image) {
+                // Another build: one byte of the game's Random Plate function changed, and the request refuses, naming it.
+                auto *code = reinterpret_cast<uint8_t *>(g_image + 0x3D45840 + 0x40);
+                DWORD old = 0;
+                if (VirtualProtect(code, 1, PAGE_EXECUTE_READWRITE, &old)) {
+                    const uint8_t keep = *code;
+                    *code ^= 0xFF;
+                    wait_real(300);
+                    from = g_logs.size();
+                    press(0x4);
+                    check(wait_from(from, "vimenu: addr: not available: the game's Random Plate function is not the one 1.0.2.1 has (image+0x03D45840)"),
+                          "with one byte of Random Plate changed the request refuses and names it");
+                    *code = keep;
+                    // And a function the text path calls (its first bytes).
+                    auto *call = reinterpret_cast<uint8_t *>(g_image + 0x14F3860 + 5);
+                    DWORD old2 = 0;
+                    if (VirtualProtect(call, 1, PAGE_EXECUTE_READWRITE, &old2)) {
+                        const uint8_t keep2 = *call;
+                        *call ^= 0xFF;
+                        wait_real(300);
+                        from = g_logs.size();
+                        press(0x40);
+                        press(0x4);
+                        check(wait_from(from, "vimenu: addr: not available: the game's code at an RVA this path uses is not the bytes 1.0.2.1 has there (image+0x014F3860)"),
+                              "with the plate rebuild's first bytes changed Set Plate refuses and names it");
+                        *call = keep2;
+                        VirtualProtect(call, 1, old2, &old2);
+                        press(0x80);
+                    } else {
+                        check(false, "the image's code page can be made writable for the changed-bytes check");
+                    }
+                    VirtualProtect(code, 1, old, &old);
+                } else {
+                    check(false, "the image's code page can be made writable for the changed-bytes check");
+                }
+                wait_real(300);
+                from = g_logs.size();
+                press(0x4);
+                check(wait_from(from, "vimenu: addr: no player character right now"), "... and with the bytes back it checks out again (stops at no player)");
+            }
+            if (!kept.empty()) set_clip(kept);
+        }
+        while (title(g_menu) != main_title && g_menu_shown) press(0x8);
+        there = go("Vehicle Related Options");
+        if (there) { press(0x4); there = go("Vehicle Options"); }
+        if (there) { press(0x4); there = go("Neon Lights"); }
+        if (there) { press(0x4); there = go("Neon Tube 2"); }
+        check(there && right_of_selected(g_menu) == "[x]", "Neon Lights > Neon Tube 2 is there, on");
+        if (there) {
+            press(0x4);
+            wait_real(600);
+            check(g_last_args["NEON_TUBES"] == std::vector<uint64_t>{0x3333, 0x4444, 1, 0, 1, 1}, "Neon Tube 2 off: 0x10BB3CFC3250A9D5(vehicle, 1, 0, 1, 1)");
+            press(0x4);
+            wait_real(600);
+            check(g_last_args["NEON_TUBES"] == std::vector<uint64_t>{0x3333, 0x4444, 1, 1, 1, 1}, "... and on again: all four on");
+        }
+        while (title(g_menu) != main_title && g_menu_shown) press(0x8);
+        g_in_car = false;
+        wait_real(800);
+
+        // Height and Body Scale.
+        there = go("Player Related Options");
+        if (there) { press(0x4); there = go("Player Appearance"); }
+        if (there) { press(0x4); there = go("Height"); }
+        check(there && right_of_selected(g_menu).find("175 cm") != std::string::npos, "Player Appearance > Height is there (175 cm)");
+        if (there) {
+            press(0x200);
+            wait_real(600);
+            check(g_last_args["HEIGHT_CM"] == std::vector<uint64_t>{0x1111, 0x2222, 176} &&
+                      logged_from(0, "vimenu: status: Height 176 cm: the game's height table has no such height"),
+                  "right on Height: the height native (player, 176), and Status says the game has no such height");
+            press(0x200);
+            wait_real(600);
+            check(g_last_args["HEIGHT_CM"] == std::vector<uint64_t>{0x1111, 0x2222, 177} &&
+                      logged_from(0, "vimenu: status: Height 177 cm: set"),
+                  "... 177: the game took it, Status says so");
+            press(0x80);
+            check(selected(g_menu).rfind("Body Scale", 0) == 0, "Body Scale is next");
+            size_t from = g_logs.size();
+            press(0x200);
+            check(wait_from(from, "vimenu: calls 56494d4e41444452(4, 0, 0, 3f866666)") && wait_from(from, stopped),
+                  "right on Body Scale: (set, 1.05) to vimenu.asi, which says why it stopped");
+            wait_real(300);
+            check(wait_from(from, (std::string("vimenu: status: Body Scale: ") + stop_note).c_str()), "... and Status says so (logged)");
+            press(0x80);
+            check(selected(g_menu).rfind("Normal Size", 0) == 0, "Normal Size is next");
+            from = g_logs.size();
+            press(0x4);
+            check(wait_from(from, "vimenu: calls 56494d4e41444452(5, 0, 0, 3f800000)") && wait_from(from, stopped), "Normal Size: (back to normal) to vimenu.asi");
+            press(0x80);
+            check(selected(g_menu).rfind("Keep Height & Scale", 0) == 0 && right_of_selected(g_menu) == "[ ]", "Keep Height & Scale is next, off");
+            const int heights = g_calls["HEIGHT_CM"];
+            press(0x4);
+            wait_real(2600);
+            check(g_calls["HEIGHT_CM"] > heights && g_last_args["HEIGHT_CM"] == std::vector<uint64_t>{0x1111, 0x2222, 177},
+                  "Keep Height & Scale on: the height (177) is sent again");
+            check(logged_from(from, "vimenu: calls 56494d4e41444452(7, 0, 0, 0)"),
+                  "... and (apply again, no override) goes to vimenu.asi, so the game applies the scale in use again");
+            press(0x4);
+            check(right_of_selected(g_menu) == "[ ]", "... and off again");
+            check(!g_hashes.count(addr), "the made-up hash never reaches the game as a native");
+        }
+        while (title(g_menu) != main_title && g_menu_shown) press(0x8);
+        if (!was_on) {
+            there = go("Misc Settings");
+            if (there) { press(0x4); there = go("Experimental Features"); }
+            if (there && right_of_selected(g_menu) == "[x]") press(0x4);
+            while (title(g_menu) != main_title && g_menu_shown) press(0x8);
+        }
     }
 
     // Every page, opened and left: what each calls by itself.

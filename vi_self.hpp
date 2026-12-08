@@ -27,6 +27,7 @@
 #include "natives_any.hpp"
 #include "ped_models.inc"
 #include "vi_temper.hpp"
+#include "vi_addr.hpp"
 
 namespace vx::vi::self {
 
@@ -1753,6 +1754,7 @@ inline void run_boost_tick(bool p) {
 }
 
 inline void temper_lock_tick(); // criminal profile (below)
+inline void body_tick(bool p, bool x); // Body: height and scale (below, with Player Appearance)
 inline void tick() {
     if (!g_ch.get()) return;
     store_load();
@@ -1773,6 +1775,7 @@ inline void tick() {
     boom_tick();
     g_other.tick();
     jump_tick();
+    body_tick(p, x);
     run_boost_tick(p);
     shoot_tick(x);
     suicide_tick();
@@ -2268,6 +2271,102 @@ inline void page_ped_list(std::vector<item> &v, bool p, bool x) {
 // Player Appearance: this build has no component variations (no SET_PED_COMPONENT_VARIATION); a look is changed with
 // appearance requests and outfits.
 inline int g_outfit_n = 0;
+// ---------------------------------------------------------------- Body: height and scale (Experimental)
+
+// Height: native 0x895DCFB4698674C9 (VISE calls it _SET_MISSION_ENTITY_DIRT_PRESET). Its handler (image+0x3E90D90)
+// passes the ped's 2 cells and a number to image+0x3E95DF0, which, for a number under 300, looks the number up in the
+// game's height table (per body type; each entry has a height in cm and a scale) and, when the table has it, sets that
+// scale as the ped's base scale in its body record (image+0x29688F0, +0x30); it answers 1 when it did, 0 when the table
+// has no such height. Body Scale is the record's override on top of that (vi_addr.hpp, run by vimenu.asi).
+// A hat or glasses going on was seen to lose a scale: Keep Height & Scale sends the height again every 2 s (the game's
+// function returns at once when it is unchanged) and has the game apply the scale in use to the ped again (vi_addr.hpp
+// SCALE_APPLY, with the override set again first while Body Scale is in use).
+inline constexpr nat::native height_cm = {"ped height in cm (0x895DCFB4698674C9)", 0x895DCFB4698674C9ull, 0x03E90D90u, 3, 1, "image+0x3E95DF0"};
+inline constexpr nat::native body_req = {"vimenu: body scale (the game's own functions)", vx::vi::addr::request_hash, 0, 4, 3, "vimenu"};
+constexpr int height_lo = 140, height_hi = 220;
+struct body_state {
+    int height = 35;           // index into height_lo..height_hi (175 cm)
+    bool height_on = false;    // a height was set (Keep sends it again)
+    float scale = 1.0f;
+    bool scale_on = false;     // an override was set (Keep sends it again)
+    bool keep = false;
+    DWORD next = 0;
+    call_once h, s;
+    bool h_quiet = false, s_quiet = false; // a Keep resend: logged only when something is wrong
+};
+inline body_state g_body;
+inline std::vector<std::string> height_names() {
+    std::vector<std::string> v;
+    for (int cm = height_lo; cm <= height_hi; ++cm) v.push_back(std::to_string(cm) + " cm");
+    return v;
+}
+inline void height_send(bool quiet) {
+    if (!has(g_me.ped) || g_body.h.busy()) return;
+    g_body.h_quiet = quiet;
+    g_body.h.post(&height_cm, {g_me.ped[0], g_me.ped[1], static_cast<uint64_t>(height_lo + g_body.height)});
+}
+inline void scale_send(uint32_t op, bool quiet) {
+    if (!has(g_me.ped) || g_body.s.busy()) return;
+    g_body.s_quiet = quiet;
+    uint32_t bits = 0;
+    std::memcpy(&bits, &g_body.scale, 4);
+    g_body.s.post(&body_req, {op, 0, 0, bits});
+}
+inline void body_tick(bool p, bool x) {
+    uint64_t r[4];
+    if (g_body.h.busy()) {
+        const int st = g_body.h.poll(r);
+        if (st != 0) {
+            const std::string cm = std::to_string(height_lo + g_body.height) + " cm";
+            if (st < 0) note("Height " + cm + ": refused");
+            else if (r[0] & 0xFF) { if (!g_body.h_quiet) note("Height " + cm + ": set (the game's height table has it)"); }
+            else note("Height " + cm + ": the game's height table has no such height (nothing changed); try another");
+        }
+    }
+    if (g_body.s.busy()) {
+        const int st = g_body.s.poll(r);
+        if (st != 0) {
+            namespace ad = vx::vi::addr;
+            const uint32_t res = st < 0 ? ad::BAD_REQUEST : static_cast<uint32_t>(r[0]);
+            char b[160];
+            sprintf_s(b, "Body Scale: %s (now %.2f%s)", st < 0 ? "refused" : ad::text(res), ad::scale_of(r[2]), (r[2] >> 32) ? "" : ", off");
+            if (res != ad::OK || !g_body.s_quiet) note(b);
+            if (res != ad::OK) g_body.scale_on = false;
+        }
+    }
+    if (!g_body.keep || !p || !x || GetTickCount() < g_body.next) return;
+    g_body.next = GetTickCount() + 2000;
+    if (g_body.height_on) height_send(true);
+    if (g_body.height_on || g_body.scale_on) {
+        const float keep = g_body.scale;
+        if (!g_body.scale_on) g_body.scale = 0.0f; // the scale cell 0: only apply again
+        scale_send(vx::vi::addr::SCALE_APPLY, true);
+        g_body.scale = keep;
+    }
+}
+inline void body_rows(std::vector<item> &v, bool p, bool x) {
+    v.push_back(header("Body (Experimental)"));
+    v.push_back(list("Height", std::string("Your height: the game's own height setting, which takes the heights its height table has "
+                     "(Status says if it did). Not yet tried in the game.") + exp_note, &g_body.height, height_names(), [] {
+        g_body.height_on = true;
+        height_send(false);
+    }));
+    v.back().enabled = p && x;
+    v.push_back(fslider("Body Scale", std::string("Makes you bigger or smaller (1 = normal), through the game's own scale override. "
+                        "Not yet tried in the game.") + exp_note, &g_body.scale, 0.3f, 3.0f, 0.05f, [] {
+        g_body.scale_on = true;
+        scale_send(vx::vi::addr::SCALE_SET, false);
+    }));
+    v.back().enabled = p && x;
+    v.push_back(button("Normal Size", std::string("Takes the scale override off (your height stays).") + exp_note, [] {
+        g_body.scale = 1.0f;
+        g_body.scale_on = false;
+        scale_send(vx::vi::addr::SCALE_CLEAR, false);
+    }, p && x));
+    v.push_back(check("Keep Height & Scale", std::string("Every 2 s: sends your height again and has the game apply your scale to "
+                      "your body again, so a hat or glasses going on does not lose them.") + exp_note, &g_body.keep, {}, p && x));
+}
+
 inline void page_look(std::vector<item> &v, bool p, bool x) {
     if (!g_note.empty()) v.push_back(status_row());
     undress_rows(v, p, x);
@@ -2282,6 +2381,7 @@ inline void page_look(std::vector<item> &v, bool p, bool x) {
                        [] { g_ch.fire(&head_slot_clear, {perschar_jason, 0}); note("Jason's saved hat cleared (shows next time he is dressed)"); }, p && x));
     v.push_back(button("Clear Lucia's Saved Hat", std::string("Clears her remembered hat slot: the hat stays on now and is gone the next time the game dresses her.") + exp_note,
                        [] { g_ch.fire(&head_slot_clear, {perschar_lucia, 0}); note("Lucia's saved hat cleared (shows next time she is dressed)"); }, p && x));
+    body_rows(v, p, x);
 }
 
 // The Clothing picker's rows at the top of the Clothing page (vi_clothes.hpp sets this; without that file, none).

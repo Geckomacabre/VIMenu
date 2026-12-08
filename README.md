@@ -14,11 +14,11 @@ Press **F5** in game · ships in the [vimp](https://github.com/Geckomacabre/vimp
 
 | | Section | What you get |
 |---|---|---|
-| 🧍 | **Player** | Become any character (Jason, Lucia, the story cast, the game's people), saved peds, superpowers (force gun, ground slam, moon gravity, possess people), bodyguards, intoxication, criminal profile |
+| 🧍 | **Player** | Become any character (Jason, Lucia, the story cast, the game's people), saved peds, superpowers (force gun, ground slam, moon gravity, possess people), bodyguards, intoxication, criminal profile, height and body scale |
 | 👕 | **Appearance** | Every clothing piece by slot (hats, tops, jackets, pants, shoes…), 210+ hairstyles, hair colour, **84 beards**, outfits, copy a look, undress and dress again |
 | 🔫 | **Weapons** | Weapons and ammo, your own saved loadouts, the game's mission loadouts |
-| 🚗 | **Vehicles** | Spawner (every vehicle by class), saved and personal vehicles, paint recipes, mods and tint, neon, lights, wheels, doors, windows, god mode by damage type |
-| 🌦️ | **World** | Weather and time, time-lapse, game speed, bullet time, snow on the ground, blackout, traffic and people, gravity, reveal the map |
+| 🚗 | **Vehicles** | Spawner (every vehicle by class), saved and personal vehicles, paint recipes, mods and tint, neon, lights, wheels, doors, windows, god mode by damage type, licence plate text |
+| 🌦️ | **World** | Weather and time, time-lapse, game speed, bullet time, snow on the ground, blackout, traffic and people, gravity, sea level, reveal the map |
 | 💥 | **Chaos** | Explode, launch, set on fire, freeze traffic, black hole, meteors, riots, particle effects |
 | 💵 | **Money** | Add Money, set your cash, bank or stash to an exact amount (Experimental), the game's own cheat codes entered for you |
 | 🎬 | **Filmmaker** | Freecam, target lock, saved shots, keyframed camera paths |
