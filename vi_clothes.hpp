@@ -61,12 +61,12 @@ constexpr int wear_scan_version = 2;
 
 // Slot names (joaat of the noun, checked; Sunglasses and Underwear are the menu's names for two that did not crack).
 // Cracked 2026-12-08: haircolor 0x83BC550A (79 colours: hair styles carry no colour of their own), beardcolor 0x435C1AA9,
-// boots, socks, gloves, piercings, rings. Beard styles were not found among the 166 slots (the list comes from the tint
-// database, which may leave untinted pieces out).
+// boots, socks, gloves, piercings, rings. Beards (slot 0x44D2709F) are not in the catalog (it comes from the tint database);
+// wear_beards below lists them.
 struct wear_slot_name { uint32_t hash; const char *label; };
 inline constexpr wear_slot_name wear_slot_names[] = {
     {0x9925C067u, "Hats"}, {0x119F1244u, "Helmets"}, {0xC2670CD3u, "Helmet"}, {0xB8F8D0AEu, "Bandanas"}, {0x7505EF42u, "Masks"},
-    {0xFAF8F32Fu, "Mask"}, {0xBCC9A791u, "Headphones"}, {0x864B03AEu, "Hair"}, {0x83BC550Au, "Hair Colour"}, {0x435C1AA9u, "Beard Colour"}, {0x05CB9F45u, "Glasses"}, {0xD49A5421u, "Sunglasses"},
+    {0xFAF8F32Fu, "Mask"}, {0xBCC9A791u, "Headphones"}, {0x864B03AEu, "Hair"}, {0x83BC550Au, "Hair Colour"}, {0x44D2709Fu, "Beards"}, {0x435C1AA9u, "Beard Colour"}, {0x05CB9F45u, "Glasses"}, {0xD49A5421u, "Sunglasses"},
     {0x7A4CDFC3u, "Goggles"}, {0x1B3E549Cu, "Shirts"}, {0xB7174333u, "T-Shirts"}, {0x3F50F104u, "Tank Tops"}, {0xB82D0DBAu, "Jackets"},
     {0xE06D30CEu, "Coats"}, {0x70D4BE6Au, "Hoodies"}, {0x690FFEE0u, "Sweatshirts"}, {0x485EE834u, "Vests"}, {0xAC641C9Au, "Gilets"},
     {0x1D4C528Au, "Pants"}, {0x917311A8u, "Shorts"}, {0xA0E3AB7Fu, "Skirts"}, {0xD7C6BADDu, "Shoes"}, {0x777EC6EFu, "Boots"}, {0x7B420F92u, "Socks"}, {0x284F1925u, "Necklaces"},
@@ -105,6 +105,35 @@ inline int wear_index_of(uint32_t key) {
     }
     return lo < cd::piece_count && cd::pieces[lo].key == key ? static_cast<int>(lo) : -1;
 }
+
+// The beards, which the catalog leaves out: 84 items of slot 0x44D2709F, each with its style (1-42, the style record the
+// item points at). Read from the game's item records while it ran (2026-12-08; 7B5B5658 and 6BFBDC1A are two a barber
+// put on). Worn with the base variant.
+constexpr uint32_t wear_beard_slot = 0x44D2709Fu;
+constexpr uint32_t wear_no_index = 0xFFFFFFFFu; // wear_fit::idx of a piece that is not in the catalog
+struct wear_beard { uint32_t item; int style; };
+inline constexpr wear_beard wear_beards[] = {
+    {0xA67AB357u, 1}, {0x8FE7F6EFu, 2}, {0x1D96924Au, 2}, {0x1FB5CB6Eu, 3}, {0x30786CF3u, 3}, {0x94FB35F7u, 3},
+    {0x66A8D953u, 3}, {0x3B5882B3u, 3}, {0x4D16262Eu, 3}, {0xE6CDE76Eu, 4}, {0xC845A4DFu, 5}, {0xE771B938u, 6},
+    {0xAEA95CF0u, 7}, {0x98B6310Au, 7}, {0x4F19EA69u, 8}, {0x7B5B5658u, 9}, {0xAF1512D9u, 9}, {0xEAC6DD23u, 10},
+    {0xDD236196u, 10}, {0x2BAEF245u, 11}, {0xE2B3E048u, 11}, {0xB526052Du, 11}, {0x625B5F9Du, 11}, {0x62A66033u, 11},
+    {0xFDE116AAu, 11}, {0x0F973A16u, 11}, {0xB037FB55u, 11}, {0x3E138847u, 12}, {0xF418387Fu, 13}, {0xE4E89A20u, 13},
+    {0x54C2F03Cu, 14}, {0x260512C9u, 14}, {0x3B863DCBu, 14}, {0x49D7DA6Eu, 14}, {0xA5D7A767u, 15}, {0x9690EA0Fu, 16},
+    {0x88024CF2u, 16}, {0xAB3A9362u, 16}, {0x2C16151Bu, 16}, {0x5DB57859u, 16}, {0x282CF3DFu, 17}, {0x860F28C2u, 18},
+    {0x646486F0u, 19}, {0x0C9BAB14u, 20}, {0xD4D4A60Cu, 21}, {0x975382E7u, 22}, {0xA2793F3Au, 23}, {0xEC4BD2DEu, 23},
+    {0x060EFD26u, 23}, {0x77C1F232u, 24}, {0x223F669Eu, 25}, {0x046EB6DAu, 26}, {0x7C223C98u, 27}, {0x9CE0FB76u, 27},
+    {0x622A36FBu, 27}, {0x9C4118B2u, 28}, {0x24ADB8C0u, 28}, {0x241E2AA6u, 28}, {0x59B2CBABu, 29}, {0xCA49803Au, 29},
+    {0xAA36DE9Au, 29}, {0x8591FFC8u, 30}, {0x1283FAB9u, 31}, {0x863B3DD4u, 32}, {0x7570AE58u, 33}, {0x1F9F4954u, 33},
+    {0xE6EB939Cu, 33}, {0x2BC29B6Bu, 34}, {0x6527AF78u, 34}, {0xDCC4F6B9u, 34}, {0x9F85AC92u, 35}, {0x29CC4614u, 35},
+    {0xF96EF537u, 35}, {0x8143A941u, 36}, {0x6CE0DDAAu, 36}, {0x61EEDE34u, 36}, {0xB5D6B6B6u, 37}, {0xBD527351u, 37},
+    {0x19A3EA63u, 37}, {0x6BFBDC1Au, 38}, {0xAA650A4Eu, 39}, {0x8580B9D6u, 40}, {0xF7CA2B30u, 41}, {0xBB2786A7u, 42}};
+inline int wear_beard_style(uint32_t item) {
+    for (const auto &b : wear_beards)
+        if (b.item == item) return b.style;
+    return 0;
+}
+// A piece's swatch colour (0 for one not in the catalog).
+inline int wear_piece_colour(uint32_t idx) { return idx < cd::piece_count ? cd::pieces[idx].colour : 0; }
 
 // One piece that fits the model: item key, its variant for the model, its slot, its data index.
 struct wear_fit { uint32_t item = 0, variant = 0, slot = 0, idx = 0; };
@@ -221,6 +250,12 @@ struct wear_scan {
     }
     void build_groups() {
         groups.clear();
+        // The beards are not in the catalog: added to every model's list (Lucia's model may have no use for them).
+        for (const auto &b : wear_beards) {
+            bool have = false;
+            for (const auto &w : fits) have = have || w.item == b.item;
+            if (!have) fits.push_back({b.item, wear_base_variant, wear_beard_slot, wear_no_index});
+        }
         std::map<uint32_t, size_t> at;
         for (uint32_t i = 0; i < fits.size(); ++i) {
             if (!fits[i].slot) continue; // no slot: nothing to wear it in
@@ -299,14 +334,15 @@ struct wear_scan {
         log("read stopped: " + why);
     }
     void done() {
+        const size_t listed = fits.size(); // the catalog's pieces (build_groups adds the beards)
         build_groups();
         phase = 3;
         // A read with failed calls is used now but not kept (the next opening reads again).
         if (!failed) g_wear_cache[model] = fits;
         if (model && !failed) wear_cache_save();
         char b[192];
-        sprintf_s(b, "read model %016llX: %zu of %zu pieces fit (%u calls failed%s) in %.1f s, %zu slots", static_cast<unsigned long long>(model),
-                  fits.size(), cd::piece_count, failed, failed ? ", not kept" : "", (GetTickCount() - started) / 1000.0, groups.size());
+        sprintf_s(b, "read model %016llX: %zu of %zu pieces listed, %zu beards added (%u calls failed%s) in %.1f s, %zu slots",
+                  static_cast<unsigned long long>(model), listed, cd::piece_count, fits.size() - listed, failed, failed ? ", not kept" : "", (GetTickCount() - started) / 1000.0, groups.size());
         log(b);
         log_slots();
         note(fits.empty() ? "clothing: the game has none of the listed pieces for your model"
@@ -407,7 +443,7 @@ inline const wear_group *wear_cur_group() {
 inline std::vector<int> wear_colours(const wear_group &g) {
     bool seen[64] = {};
     for (uint32_t f : g.fits) {
-        const int c = cd::pieces[g_wear.fits[f].idx].colour;
+        const int c = wear_piece_colour(g_wear.fits[f].idx);
         if (c >= 0 && c < 64) seen[c] = true;
     }
     std::vector<int> out;
@@ -424,11 +460,13 @@ inline std::vector<uint32_t> wear_shown(const wear_group &g) {
     const int want = cs[static_cast<size_t>(g_wear_colour - 1)];
     std::vector<uint32_t> out;
     for (uint32_t f : g.fits)
-        if (cd::pieces[g_wear.fits[f].idx].colour == want) out.push_back(f);
+        if (wear_piece_colour(g_wear.fits[f].idx) == want) out.push_back(f);
     return out;
 }
 inline std::string wear_piece_label(const wear_fit &w, int number) {
-    const std::string c = wear_colour_name(cd::pieces[w.idx].colour);
+    if (w.slot == wear_beard_slot && w.idx == wear_no_index)
+        return std::to_string(number) + ". Style " + std::to_string(wear_beard_style(w.item));
+    const std::string c = wear_colour_name(wear_piece_colour(w.idx));
     return std::to_string(number) + "." + (c.empty() ? std::string(" Plain") : " " + c);
 }
 // Puts piece `f` on you now (queued after any look change already running).

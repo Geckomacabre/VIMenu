@@ -829,19 +829,23 @@ int main(int argc, char **argv) {
                 most = std::max(most, g_fit_calls + g_slot_calls - before);
             }
             show("Clothing, read");
-            check(g_fit_calls > 0 && g_slot_calls == g_fit_yes, ("every listed piece asked once, the slot only of those that fit (" +
+            check(g_fit_calls > 0 && g_slot_calls == g_fit_calls, ("every listed piece asked once, then its slot (scan 2 lists them all) (" +
                   std::to_string(g_fit_calls) + " fit reads, " + std::to_string(g_fit_yes) + " fit, " + std::to_string(g_slot_calls) + " slot reads)").c_str());
             check(most <= 16, ("at most 16 reads a tick (" + std::to_string(most) + ")").c_str());
             const int fits = g_fit_yes;
-            int hats = 0, shirts = 0;
+            (void)fits;
+            int hats = 0, shirts = 0, beards = 0;
             {
-                const size_t h = g_menu.find("Hats ("), s = g_menu.find("Shirts (");
+                const size_t h = g_menu.find("Hats ("), s = g_menu.find("Shirts ("), b = g_menu.find("Beards (");
                 if (h != std::string::npos) hats = std::atoi(g_menu.c_str() + h + 6);
                 if (s != std::string::npos) shirts = std::atoi(g_menu.c_str() + s + 8);
+                if (b != std::string::npos) beards = std::atoi(g_menu.c_str() + b + 8);
             }
-            check(hats > 0 && shirts > 0 && hats + shirts == fits, ("the slots listed with their counts: Hats " + std::to_string(hats) + ", Shirts " +
+            check(hats > 0 && shirts > 0 && hats + shirts == g_fit_calls, ("the slots listed with their counts: Hats " + std::to_string(hats) + ", Shirts " +
                   std::to_string(shirts)).c_str());
-            check(logged(("vimenu: clothing: read model FBF1DAE41545B75D: " + std::to_string(fits) + " of " + std::to_string(g_fit_calls) + " pieces fit").c_str()),
+            check(beards == 84, ("... and the 84 beards the catalog leaves out (" + std::to_string(beards) + ")").c_str());
+            check(logged(("vimenu: clothing: read model FBF1DAE41545B75D: " + std::to_string(g_fit_calls) + " of " + std::to_string(g_fit_calls) +
+                          " pieces listed, 84 beards added").c_str()),
                   "... and the read summed up in one log line");
             {
                 std::string ini = argv[2];
@@ -856,7 +860,7 @@ int main(int argc, char **argv) {
                 }
                 check(text.find("[Model FBF1DAE41545B75D]") != std::string::npos && text.find("Items=") != std::string::npos,
                       "... and kept in VIMenu-Clothing.ini next to the menu");
-                check(logged("vimenu: clothing: slots 1-2 of 2: Hats ") && logged(", Shirts "), "... the slots logged with their counts");
+                check(logged("vimenu: clothing: slots 1-3 of 3: Hats ") && logged(", Beards 84, Shirts "), "... the slots logged with their counts");
             }
             const int reads0 = g_fit_calls;
             press(0x8);
@@ -875,10 +879,11 @@ int main(int argc, char **argv) {
                     const auto &a = g_adds.back();
                     const uint64_t key = a.args.size() == 2 ? a.args[1] : 0;
                     const uint32_t item = static_cast<uint32_t>(key), variant = static_cast<uint32_t>(key >> 32);
-                    key_ok = a.args.size() == 2 && a.args[0] == 0x60043 && item % 3 == 0 && (item & 1) &&
-                             variant == (0x7A000000u | (item & 0xFFFF)) && a.script_calls_before == calls0;
+                    // A piece the model has: its own variant; one it does not: the base variant (scan 2).
+                    const uint32_t want = item % 3 == 0 ? (0x7A000000u | (item & 0xFFFF)) : 0x44E21C90u;
+                    key_ok = a.args.size() == 2 && a.args[0] == 0x60043 && (item & 1) && variant == want && a.script_calls_before == calls0;
                 }
-                check(key_ok, "A on a hat: _0x702229C7017811F7(request, hat | its variant for your model << 32), before the finalize");
+                check(key_ok, "A on a hat: _0x702229C7017811F7(request, hat | its variant for your model (else base) << 32), before the finalize");
                 check(g_script_calls.size() == calls0 + 1 && g_script_calls.back().offset == 0xFFFFFF05u && g_script_calls.back().cells[0] == 0x60043,
                       "... then the look finalized through the look wrapper (0xFFFFFF05)");
                 if (g_script_calls.size() == calls0 + 1) {
@@ -953,41 +958,21 @@ int main(int argc, char **argv) {
         check(there, "Money > Add Money is there");
         if (!there) show("Money & Cheats > Add Money not reached");
         if (there) {
-            g_cash = 1000;
-            g_cash_takes = true;
+            // Experimental on (as here): Add Money sets the carried cash to the limit through the game's inventory code
+            // (vi_wallet.hpp, the same path as Set Cash To, checked with the game image further down), never the cheat.
             const size_t calls0 = g_script_calls.size();
-            const int reads0 = g_calls["_INVENTORY_GET_INVENTORY_ITEM_COUNT_WITH_ITEMID"];
+            const size_t logs0 = g_logs.size();
             press(0x4);
-            check(wait_log("vimenu: money: Add Money: $1000 -> $20000 (+$19000)"),
-                  "Add Money runs the game's $250,000 cash body and logs the balance before and after ($1000 -> $20000)");
-            check(logged("You now carry $20000, the most the game lets you carry"), "... and says plainly that it stopped at the carry limit");
-            check(g_calls["_INVENTORY_GET_INVENTORY_ITEM_COUNT_WITH_ITEMID"] == reads0 + 2 && g_calls["_INVENTORY_GET_INVENTORY_ID_FROM_PED"] > 0,
-                  "... reading the count twice, from the player's inventory (_INVENTORY_GET_INVENTORY_ID_FROM_PED)");
-            const auto &a = g_last_args["_INVENTORY_GET_INVENTORY_ITEM_COUNT_WITH_ITEMID"];
-            check(a.size() == 3 && a[0] == 0x77 && a[1] == 0x7C407083u && a[2] == 1, "... as the scripts do: (inventory, currency_cash 0x7C407083, 1)");
-            check(g_script_calls.size() == calls0 + 1, "... one run of the game's cash cheat, through larp's script_call");
-            if (g_script_calls.size() == calls0 + 1) {
-                const auto &c = g_script_calls.back();
-                check(c.program == 0x48391B87u && c.offset == 0xFFFFFF09u && c.argc == 0,
-                      "... larp's cash call 0xFFFFFF09 (the game's playercash body), no cells");
+            check(wait_log("vimenu: money: Add Money: setting cash to $20000..."), "Add Money (Experimental) sets the carried cash to $20,000");
+            bool ended = false;
+            for (int i = 0; i < 60 && !ended; ++i) {
+                for (size_t k = logs0; k < g_logs.size(); ++k)
+                    ended |= g_logs[k].find("vimenu: money: Add Money: not done: ") != std::string::npos ||
+                             g_logs[k].find("vimenu: money: Add Money: cash ") != std::string::npos;
+                if (!ended) wait_real(100);
             }
-            check(!g_hashes.count(0xF6B90B9A3B4F8493ull) && !g_hashes.count(0x4C41525043415348ull),
-                  "... and neither VI_GIVE_ITEM_TO_PED_ASYNC nor the made-up cash hash reaches the game as a native");
-            // At the limit already: nothing is called, the row says why.
-            wait_real(300);
-            const size_t calls1 = g_script_calls.size();
-            press(0x4);
-            check(wait_log("vimenu: money: Add Money: you already carry $20000, the most the game lets you carry"),
-                  "at the $20,000 carry limit it says so");
-            check(g_script_calls.size() == calls1, "... and does not run the cash body");
-            // The game not taking it: the balance stays, the row says so.
-            g_cash = 500;
-            g_cash_takes = false;
-            wait_real(300);
-            press(0x4);
-            check(wait_log("vimenu: money: Add Money: no change ($500 -> $500)") && logged("the game added nothing"),
-                  "when the balance does not change below the limit, it says so");
-            g_cash_takes = true;
+            check(ended, "... and logs how it ended (without the game image: not available)");
+            check(g_script_calls.size() == calls0, "... without running the game's $250,000 cash cheat");
             wait_real(300);
             // The pickups (cash piles, a money bag), dropping and selling: one greyed line on the Money page (the game adds
             // cash only in $250,000 runs, and world items need a larp update), and pressing it calls nothing.
