@@ -44,6 +44,21 @@ inline constexpr const char *recipe_groups[] = {""};
 inline constexpr recipe recipes[] = {{"", "", ""}};
 } // namespace vx::vi::vehicle::data
 #endif
+// Police & Emergency's forces, their styles and the police population sets: game-derived too, a file of its own.
+// Without it the page keeps only Police Car For This Area (the game picks that one itself).
+#if __has_include("emergency_data.hpp")
+#include "emergency_data.hpp"
+#define VI_HAVE_EMERGENCY_DATA 1
+#else
+#define VI_HAVE_EMERGENCY_DATA 0
+namespace vx::vi::vehicle::emergency {
+struct style { const char *force; const char *label; const char *model; uint64_t id; uint32_t looks[3]; const char *recipes; };
+inline constexpr const char *forces[] = {""};
+inline constexpr style styles[] = {{"", "", "", 0, {0, 0, 0}, ""}};
+struct pop_set { uint32_t set; const char *seen; };
+inline constexpr pop_set police_sets[] = {{0, ""}};
+} // namespace vx::vi::vehicle::emergency
+#endif
 
 namespace vx::vi::vehicle {
 
@@ -59,7 +74,8 @@ enum page : int {
     P_VRO = 400, P_VOPT = 401, P_MODS = 402, P_COLOURS = 403, P_LIVERIES = 404, P_EXTRAS = 405, P_NEON = 406,
     P_LIGHTS = 407, P_WHEELS = 408, P_PLATE = 409, P_DOORS = 410, P_WINDOWS = 411, P_GOD = 412, P_ENGINE = 413,
     P_HANDLING = 414, P_DAMAGE = 415,
-    P_SPAWNER = 420, P_SPAWN_CATS = 421, P_SPAWN_LIST = 422, P_SPAWN_NAME = 423,
+    P_SPAWNER = 420, P_SPAWN_CATS = 421, P_SPAWN_LIST = 422, P_SPAWN_NAME = 423, P_SPAWN_POLICE = 424, P_SPAWN_FORCE = 425,
+    P_SPAWN_PSETS = 426,
     P_SAVED = 430, P_SAVED_CAT = 431, P_SAVED_VEH = 432,
     P_PV = 440, P_PV_DOORS = 441, P_PV_WINDOWS = 442,
     P_TP = 500, P_TP_COORDS = 501, P_TP_CATS = 502, P_TP_CAT = 503, P_TP_DEL_CAT = 506, P_TP_DEL_POS = 507,
@@ -527,12 +543,26 @@ inline void delete_vehicle(ent v) {
     fire("DELETE_VEHICLE", {reinterpret_cast<uint64_t>(h)}, true);
 }
 
+// vimp multiplayer: when vimp.asi is loaded and joined, a spawned vehicle is handed to it (vimp_network_entity) so
+// the other players see it even parked; vimp deletes it for them when it is deleted here. Not loaded: nothing happens.
+inline bool share_with_vimp(ent v) {
+    using share_fn = int (*)(uint64_t, uint64_t, uint32_t);
+    HMODULE m = GetModuleHandleW(L"vimp.asi");
+    if (!m) m = GetModuleHandleW(L"vimp.dll");
+    if (!m) return false;
+    const auto f = reinterpret_cast<share_fn>(reinterpret_cast<void *>(GetProcAddress(m, "vimp_network_entity")));
+    return f && f(v.a, v.b, 0) == 1; // kind 0: a vehicle
+}
+
 // Set by the vehicle state below (forget()), called when Replace Previous deletes a vehicle.
 inline std::function<void(ent)> forget_hook = [](ent) {};
 
 struct spawn_job {
-    int step = 0;  // 0 idle, 1 loading the model, 2 creating, 3 waiting for the task
+    int step = 0;  // 0 idle, 1 loading the model, 2 creating, 3 waiting for the task, 4 asking the game for a set
     uint64_t model = 0;
+    uint32_t style = 0;  // population set for request +0x08 (police cars: tn::vehicle_request)
+    int32_t entry = -1;  // the set's entry for +0x3C
+    uint64_t got_model = 0, got_entry = 0; // written by the set resolver while its call runs
     std::string label;
     std::vector<uint32_t> looks;
     uint64_t task = 0;
@@ -540,10 +570,19 @@ struct spawn_job {
     bool busy = false;
     ent last;
     bool inside = true, replace = false;
+    bool can_start() {
+        if (!have()) return false;
+        if (step) { note("still spawning the last one"); return false; }
+        if (!exp_on()) { note("Spawning needs Experimental (Misc Settings)."); return false; }
+        return true;
+    }
     void start(uint64_t m, std::string lbl, std::vector<uint32_t> lk = {}) {
-        if (!have() || !m) return;
-        if (step) { note("still spawning the last one"); return; }
-        if (!exp_on()) { note("Spawning needs Experimental (Misc Settings)."); return; }
+        if (!m || !can_start()) return;
+        style = 0;
+        entry = -1;
+        load(m, std::move(lbl), std::move(lk));
+    }
+    void load(uint64_t m, std::string lbl, std::vector<uint32_t> lk) {
         model = m;
         label = std::move(lbl);
         looks = std::move(lk);
@@ -553,6 +592,51 @@ struct spawn_job {
         deadline = GetTickCount() + 10000;
         next = 0;
         note("loading " + label + "...");
+    }
+    // A styled vehicle the game's way (a police car): the population set gives the model and entry (the resolver the
+    // game's spawner uses, _0x132937CB80C520A3), then that model is made with the set at +0x08 and the entry at +0x3C.
+    void start_set(uint32_t set, std::string lbl) {
+        if (!set || !can_start()) return;
+        label = std::move(lbl);
+        step = 4;
+        deadline = GetTickCount() + 12000;
+        resolve(set);
+    }
+    // The police car of where the player is, as the game's scripts pick it (shared.ysc.cs:3123447): the player's
+    // jurisdiction, its set for role 0x970DA494, then as start_set.
+    void start_area_police() {
+        if (!can_start()) return;
+        label = "this area's police car";
+        step = 4;
+        busy = true;
+        deadline = GetTickCount() + 12000;
+        note("asking the game for this area's police car...");
+        ask_n(&tn::ped_jurisdiction, {tn::g_me.ped[0], tn::g_me.ped[1]}, [this](bool ok, const uint64_t *r) {
+            const uint32_t jur = static_cast<uint32_t>(r[0]);
+            if (!ok || !jur) { busy = false; step = 0; note("The game gave no jurisdiction here."); return; }
+            ask_n(&tn::jurisdiction_set, {jur, tn::role_police_vehicles}, [this, jur](bool ok2, const uint64_t *r2) {
+                const uint32_t set = static_cast<uint32_t>(r2[0]);
+                char b[96];
+                sprintf_s(b, "police car (jurisdiction %08X, set %08X)", jur, set);
+                label = b;
+                if (!ok2 || !set) { busy = false; step = 0; note("This area has no police car set."); return; }
+                resolve(set);
+            }, true);
+        }, true);
+    }
+    void resolve(uint32_t set) {
+        busy = true;
+        got_model = 0;
+        got_entry = 0xFFFFFFFFull;
+        note("asking the set for a model...");
+        ask_n(&tn::pop_set_resolve, {set, reinterpret_cast<uint64_t>(&got_model), reinterpret_cast<uint64_t>(&got_entry)},
+              [this, set](bool ok, const uint64_t *) {
+                  busy = false;
+                  if (!ok || !got_model || got_model == ~0ull) { step = 0; note(label + ": the set gave no model."); return; }
+                  style = set;
+                  entry = static_cast<int32_t>(static_cast<uint32_t>(got_entry));
+                  load(got_model, label, {});
+              }, true);
     }
     void tick() {
         if (!step || busy) return;
@@ -567,7 +651,7 @@ struct spawn_job {
                 if (!ok || !(r[0] & 1)) return;
                 const float hd = tn::g_me.heading;
                 const vec at = tn::ahead(inside ? 3.0f : 6.0f);
-                std::vector<uint64_t> a = tn::vehicle_request(model, at, hd);
+                std::vector<uint64_t> a = tn::vehicle_request(model, at, hd, style, entry);
                 a.push_back(0);
                 a.push_back(2810);
                 step = 2;
@@ -588,7 +672,7 @@ struct spawn_job {
             last = v;
             fire("SET_MODEL_AS_NO_LONGER_NEEDED", {model});
             for (uint32_t lk : looks) queue_look(v, lk, true);
-            note("Spawned " + label + ".");
+            note("Spawned " + label + (share_with_vimp(v) ? " (shared in multiplayer)." : "."));
             step = 0;
         }
     }
@@ -1430,6 +1514,7 @@ inline int g_vcat = 0;
 inline void page_spawner(std::vector<item> &v, bool p, bool x) {
     status_item(v);
     v.push_back(vm::sub("Spawn Vehicle By Category", "Spawn a vehicle from a list of vehicle categories.", P_SPAWN_CATS));
+    v.push_back(vm::sub("Police & Emergency", "Police cars of every force, ambulances, fire trucks and the coast guard, styled as the game styles them.", P_SPAWN_POLICE));
     v.push_back(vm::button("Spawn Vehicle By Name", "Spawn a vehicle by typing its model name.", [] {
         g_search.buf.clear();
         open_page(P_SPAWN_NAME);
@@ -1460,6 +1545,59 @@ inline void page_spawn_list(std::vector<item> &v, bool p, bool x) {
     status_item(v);
     for (const auto &m : tn::vehicle_models)
         if (std::strcmp(m.category, tn::vehicle_categories[g_vcat]) == 0) spawn_button(v, m, p, x);
+}
+// Police & Emergency. Two ways, both Experimental:
+// - the game's own: a police population set (request +0x08, as the game spawns its police cars; see vehicle_request);
+// - by force: the base model plus the force's recipes (the recipe combinations the game lists in its tint table,
+//   common/00449000.xml), added after the spawn with _ADD_VEHICLE_RECIPE like the Mod Shop looks.
+namespace em = vx::vi::vehicle::emergency;
+// 0 without emergency_data.hpp (the stubs' one empty entry is not shown).
+inline int force_count() { return VI_HAVE_EMERGENCY_DATA ? static_cast<int>(sizeof(em::forces) / sizeof(em::forces[0])) : 0; }
+inline int style_count() { return VI_HAVE_EMERGENCY_DATA ? static_cast<int>(sizeof(em::styles) / sizeof(em::styles[0])) : 0; }
+inline int pset_count() { return VI_HAVE_EMERGENCY_DATA ? static_cast<int>(sizeof(em::police_sets) / sizeof(em::police_sets[0])) : 0; }
+inline int g_force = 0;
+inline void page_spawn_police(std::vector<item> &v, bool p, bool x) {
+    status_item(v);
+    v.push_back(vm::button("Police Car For This Area", std::string("The police car the game would send here: your jurisdiction's police vehicle set, its model "
+                           "and style chosen by the game (the way its own scripts spawn police cars).") + vm::exp_note,
+                           [] { g_spawn.start_area_police(); }, p && x && g_spawn.step == 0));
+    if (pset_count() > 0)
+        v.push_back(vm::sub("Police Vehicle Sets (game data)", "Every jurisdiction's police vehicle set from the game's dispatch data; the game picks the model and style.", P_SPAWN_PSETS));
+    for (int i = 0; i < force_count(); ++i) {
+        item it = vm::button(em::forces[i], std::string("Vehicles styled for ") + em::forces[i] + " (base model + the force's recipes).",
+                             [i] { g_force = i; open_page(P_SPAWN_FORCE); });
+        it.right = "\xE2\x86\x92";
+        v.push_back(it);
+    }
+}
+inline void page_spawn_force(std::vector<item> &v, bool p, bool x) {
+    status_item(v);
+    if (g_force < 0 || g_force >= force_count()) return;
+    const char *force = em::forces[g_force];
+    for (int i = 0; i < style_count(); ++i) {
+        const auto &st = em::styles[i];
+        if (std::strcmp(st.force, force) != 0) continue;
+        const uint64_t id = st.id;
+        const std::string label = std::string(force) + " " + st.label;
+        std::vector<uint32_t> looks;
+        for (uint32_t h : st.looks)
+            if (h) looks.push_back(h);
+        v.push_back(vm::button(st.label, std::string(st.model) + " + " + st.recipes + " (recipes added after the spawn; unverified in game)." + vm::exp_note,
+                               [id, label, looks] { g_spawn.start(id, label, looks); }, p && x && g_spawn.step == 0));
+    }
+}
+inline void page_spawn_psets(std::vector<item> &v, bool p, bool x) {
+    status_item(v);
+    int n = 0;
+    for (int i = 0; i < pset_count(); ++i) {
+        const auto &ps = em::police_sets[i];
+        char b[64];
+        sprintf_s(b, "Police Set %d (%08X)", ++n, ps.set);
+        const uint32_t set = ps.set;
+        const std::string label = b;
+        v.push_back(vm::button(b, std::string("The game picks the model and style from this set.") + (ps.seen[0] ? std::string(" ") + ps.seen + "." : "") + vm::exp_note,
+                               [set, label] { g_spawn.start_set(set, label); }, p && x && g_spawn.step == 0));
+    }
 }
 inline void page_spawn_name(std::vector<item> &v, bool p, bool x) {
     g_search.poll();
@@ -1878,6 +2016,9 @@ inline bool reg_pages = [] {
     reg(P_SPAWN_CATS, "Spawn Vehicle By Category", page_spawn_cats);
     reg(P_SPAWN_LIST, "Vehicle Spawner", page_spawn_list);
     reg(P_SPAWN_NAME, "Spawn Vehicle By Name", page_spawn_name);
+    reg(P_SPAWN_POLICE, "Police & Emergency", page_spawn_police);
+    reg(P_SPAWN_FORCE, "Police & Emergency", page_spawn_force);
+    reg(P_SPAWN_PSETS, "Police Vehicle Sets", page_spawn_psets);
     reg(P_SAVED, "Saved Vehicles", page_saved);
     reg(P_SAVED_CAT, "Saved Vehicles", page_saved_cat);
     reg(P_SAVED_VEH, "Saved Vehicle", page_saved_veh);

@@ -45,6 +45,7 @@ std::map<std::string, int> g_calls;          // native name -> calls
 std::map<std::string, std::vector<uint64_t>> g_last_args;
 std::vector<std::string> g_logs;
 int g_failures = 0;
+int32_t g_tid = 0; // the script thread GET_ID_OF_THIS_THREAD answers (larp runs the plugin under a different one each frame)
 
 const char *name_of(uint64_t h) {
     for (const auto &n : vx::nat::all)
@@ -78,10 +79,13 @@ uint64_t *native_call() {
     ++g_calls[name];
     g_last_args[name] = g_args;
     if (name == "PLAYER_PED_ID") { g_ret[0] = 0x1111; g_ret[1] = 0x2222; }
+    else if (name == "GET_ID_OF_THIS_THREAD") { g_ret[0] = static_cast<uint64_t>(static_cast<int64_t>(g_tid)); }
     else if (name == "GET_ENTITY_COORDS") { g_ret[0] = f32(-5457.2f) | (f32(-7297.6f) << 32); g_ret[1] = f32(6.7f); }
     else if (name == "GET_ENTITY_HEADING") { g_ret[0] = f32(90.0f); }
+    else if (name == "GET_ENTITY_SPEED") { g_ret[0] = f32(7.5f); }
     else if (name == "GET_PED_MAX_HEALTH") { g_ret[0] = 200; }
     else if (name == "HAS_MODEL_LOADED") { g_ret[0] = 1; }
+    else if (name == "HAS_ANIM_DICT_LOADED") { g_ret[0] = 1; }
     else if (name == "GET_CLOSEST_PED" && g_args.size() == 10) {
         // As the game can: around you it answers you; asked again elsewhere, someone else (0xCCCC:0xDDDD).
         auto *out = reinterpret_cast<uint64_t *>(g_args[5]);
@@ -376,7 +380,8 @@ int main(int argc, char **argv) {
     std::printf("     (%d pages walked)\n", pages);
     check(pages >= 5, "the main menu's entries open their pages");
 
-    // A toggle on the classic Player page: God Mode posts SET_ENTITY_INVINCIBLE (a held call) on the player.
+    // A toggle on the classic Player page: God Mode holds SET_ENTITY_CAN_BE_DAMAGED(player, 0) (the damage flag; the
+    // per-script SET_ENTITY_INVINCIBLE stayed on after its off in game) and sets it back to 1 when it goes off.
     // Find "Classic Pages" from the main menu.
     bool found = false;
     for (int i = 0; i < 20 && !found; ++i) {
@@ -395,15 +400,18 @@ int main(int argc, char **argv) {
         press(0x4);
         show("classic player page");
         check(selected(g_menu) == "God Mode", "God Mode is the first row");
-        const int before = g_calls["SET_ENTITY_INVINCIBLE"];
+        const int before = g_calls["SET_ENTITY_CAN_BE_DAMAGED"], invincible = g_calls["SET_ENTITY_INVINCIBLE"];
         press(0x4);
         ticks(5);
-        check(g_calls["SET_ENTITY_INVINCIBLE"] > before, "A on God Mode runs SET_ENTITY_INVINCIBLE");
-        const auto &a = g_last_args["SET_ENTITY_INVINCIBLE"];
-        check(a.size() == 3 && a[0] == 0x1111 && a[1] == 0x2222 && a[2] == 1, "... on the player (both handle slots), on");
+        check(g_calls["SET_ENTITY_CAN_BE_DAMAGED"] > before, "A on God Mode runs SET_ENTITY_CAN_BE_DAMAGED");
+        const auto a = g_last_args["SET_ENTITY_CAN_BE_DAMAGED"];
+        check(a.size() == 3 && a[0] == 0x1111 && a[1] == 0x2222 && a[2] == 0, "... on the player (both handle slots), damage off");
+        check(g_calls["SET_ENTITY_INVINCIBLE"] == invincible, "... and not the per-script SET_ENTITY_INVINCIBLE");
         check(g_menu.find("[x]") != std::string::npos, "its box is ticked");
         press(0x4); // off again
         ticks(5);
+        const auto off = g_last_args["SET_ENTITY_CAN_BE_DAMAGED"];
+        check(off.size() == 3 && off[0] == 0x1111 && off[1] == 0x2222 && off[2] == 1, "God Mode off sets damage back on (SET_ENTITY_CAN_BE_DAMAGED(player, 1))");
         // A button: Clear Wanted Level (third row).
         press(0x80); press(0x80);
         const int clears = g_calls["CLEAR_PLAYER_WANTED_LEVEL"];
@@ -419,7 +427,7 @@ int main(int argc, char **argv) {
         };
         check(logged("vimenu: menu opened"), "the log says the menu opened");
         check(logged("vimenu: select on \"God Mode\""), "the log names the row pressed");
-        check(logged("vimenu: calls SET_ENTITY_INVINCIBLE(1111, 2222, 1) every 500 ms"), "the log names the held call with its arguments");
+        check(logged("vimenu: calls SET_ENTITY_CAN_BE_DAMAGED(1111, 2222, 0) every 500 ms"), "the log names the held call with its arguments");
         check(logged("vimenu: calls CLEAR_PLAYER_WANTED_LEVEL(1111, 2222)"), "the log names a one-off call");
         check(!logged("calls PLAYER_PED_ID") && !logged("calls GET_ENTITY_COORDS"), "the polled reads stay out of the log");
     }
@@ -486,6 +494,46 @@ int main(int argc, char **argv) {
             check(!g_hashes.count(finalize), "... and never reaches the game as a native");
             s->state.store(vx::tr::FREE, std::memory_order_release);
 
+            // The ped outfit native goes to larp's outfit wrapper: ped (2), outfit, token 0, Task<Look> in the 5th cell.
+            const uint64_t outfit = 0x0D705C30D6E46F42ull;
+            s->hash = outfit;
+            s->argc = 5;
+            s->arg[0] = 0x1111; s->arg[1] = 0x2222; s->arg[2] = 0x8F3A2B1Cull; s->arg[3] = 0; s->arg[4] = 34231;
+            s->error = 0;
+            s->state.store(vx::tr::POSTED, std::memory_order_release);
+            const size_t out0 = g_script_calls.size();
+            ticks(2);
+            check(s->state.load() == vx::tr::DONE && g_script_calls.size() == out0 + 1,
+                  "the ped outfit native posted to the channel goes to larp's outfit wrapper");
+            if (g_script_calls.size() == out0 + 1) {
+                const auto &c = g_script_calls.back();
+                check(c.offset == 0xFFFFFF07u && c.argc == 13 && c.cells[0] == 0x1111 && c.cells[1] == 0x2222 &&
+                          c.cells[2] == 0x8F3A2B1Cull && c.cells[3] == 0 && c.cells[4] == 0xF80,
+                      "... (0xFFFFFF07: the ped, the outfit, token 0, Task<Look> 0xF80 in the native's fifth cell)");
+            }
+            check(!g_hashes.count(outfit), "... and never reaches the game as a native");
+            s->state.store(vx::tr::FREE, std::memory_order_release);
+
+            // VI_GIVE_ITEM_TO_PED_ASYNC goes to larp's give wrapper: ped (2), request (6), token 0, Task<Look> 10th.
+            const uint64_t givew = 0xF6B90B9A3B4F8493ull;
+            s->hash = givew;
+            s->argc = 10;
+            for (int i = 0; i < 10; ++i) s->arg[i] = 0x100 + i;
+            s->error = 0;
+            s->state.store(vx::tr::POSTED, std::memory_order_release);
+            const size_t give0 = g_script_calls.size();
+            ticks(2);
+            check(s->state.load() == vx::tr::DONE && g_script_calls.size() == give0 + 1,
+                  "the give-weapon native posted to the channel goes to larp's give wrapper");
+            if (g_script_calls.size() == give0 + 1) {
+                const auto &c = g_script_calls.back();
+                bool cells = c.offset == 0xFFFFFF08u && c.argc == 13 && c.cells[8] == 0 && c.cells[9] == 0xF80;
+                for (int i = 0; i < 8; ++i) cells = cells && c.cells[i] == 0x100u + i;
+                check(cells, "... (0xFFFFFF08: the ped, the request, token 0, Task<Look> 0xF80 in the native's tenth cell)");
+            }
+            check(!g_hashes.count(givew), "... and never reaches the game as a native");
+            s->state.store(vx::tr::FREE, std::memory_order_release);
+
             // Creations go to the game's own wrappers through larp's script_call, never to the native.
             auto post = [&](uint64_t hash, const std::vector<uint64_t> &a) {
                 vx::tr::slot *x = nullptr;
@@ -525,6 +573,23 @@ int main(int argc, char **argv) {
             }
             v->state.store(vx::tr::FREE, std::memory_order_release);
 
+            // A police car (a population set at +0x08, its entry at +0x3C): both reach the wrapper's cells.
+            std::vector<uint64_t> styled = req;
+            styled[1] = 0xE7E465F8ull;
+            styled[7] = (styled[7] & 0xFFFFFFFFull) | (3ull << 32);
+            calls0 = g_script_calls.size();
+            v = post(vehicle, styled);
+            if (g_script_calls.size() == calls0 + 1) {
+                const auto &c = g_script_calls.back();
+                check(c.cells[1] == 0xE7E465F8ull && c.cells[7] == ((1ull << 16) | (3ull << 32)) && c.cells[0] == model,
+                      "a styled vehicle keeps its population set (+0x08) and entry (+0x3C) in the wrapper's cells");
+                finish_task(c.task);
+                wait_real(5600);
+            } else {
+                check(false, "a styled vehicle makes one script_call");
+            }
+            v->state.store(vx::tr::FREE, std::memory_order_release);
+
             vx::tr::slot *o = post(object, {model, xy, z, 1, 1, 0, 0, 1, 0, 0, 1443});
             check(o->state.load() == vx::tr::DONE && !g_hashes.count(object), "_CREATE_OBJECT_ASYNC is done through script_call, not the native");
             if (!g_script_calls.empty()) {
@@ -554,12 +619,14 @@ int main(int argc, char **argv) {
             v->state.store(vx::tr::FREE, std::memory_order_release);
             g_turn_down = 0;
 
-            // Single-weapon give has no wrapper: still refused, never called.
+            // Single-weapon give: larp's give wrapper, never the native.
             calls0 = g_script_calls.size();
             vx::tr::slot *w = post(weapon, {0x1111, 0x2222, 0, 0, 0x9B877501u, 1, 0xE4DF46D500000000ull, 1, 0, 31726});
-            check(w->state.load() == vx::tr::FAILED && w->error == 5 && g_script_calls.size() == calls0 && !g_hashes.count(weapon),
-                  "_GIVE_WEAPON stays refused (no wrapper), never called");
+            check(w->state.load() == vx::tr::DONE && g_script_calls.size() == calls0 + 1 &&
+                      g_script_calls.back().offset == 0xFFFFFF08u && !g_hashes.count(weapon),
+                  "_GIVE_WEAPON goes to larp's give wrapper, never the native");
             w->state.store(vx::tr::FREE, std::memory_order_release);
+            calls0 = g_script_calls.size();
 
             // An older larp (no script_call): the table is still taken, creations refused.
             check(set_larp(&g_larp_v1) == 1, "a version 1 larp table is still taken");
@@ -665,6 +732,7 @@ int main(int argc, char **argv) {
         if (!there) show("the main menu without No Clip");
         if (there) {
             const int freezes = g_calls["FREEZE_ENTITY_POSITION"], colls = g_calls["SET_ENTITY_COLLISION"];
+            g_tid = 7; // the freeze runs under script thread 7
             press(0x4);
             ticks(4);
             check(g_calls["FREEZE_ENTITY_POSITION"] > freezes && g_last_args["FREEZE_ENTITY_POSITION"] == std::vector<uint64_t>{0x1111, 0x2222, 1},
@@ -699,14 +767,243 @@ int main(int argc, char **argv) {
             check(!g_holds.empty() && g_holds.back() == std::make_pair(0u, 0u), "opening the menu lets go of the hold (pad_hold(0, 0))");
             there = go("No Clip");
             if (there) {
+                g_tid = 9; // ... and its off under script thread 9: the game keeps thread 7's entry
                 press(0x4);
                 ticks(4);
                 check(g_last_args["FREEZE_ENTITY_POSITION"] == std::vector<uint64_t>{0x1111, 0x2222, 0} &&
                           g_last_args["SET_ENTITY_COLLISION"] == std::vector<uint64_t>{0x1111, 0x2222, 1, 1, 0},
                       "A again lets the player go (unfrozen, collision back)");
                 check(right_of_selected(g_menu) == "[ ]", "... and the row shows it off");
+                auto logged = [](const char *text) {
+                    for (const auto &l : g_logs)
+                        if (l.find(text) != std::string::npos) return true;
+                    return false;
+                };
+                check(logged("FREEZE_ENTITY_POSITION(1111, 2222, 1) ran under script thread 7"), "the log says which script thread the freeze ran under");
+                check(logged("FREEZE_ENTITY_POSITION(1111, 2222, 0) ran under script thread 9, but it was set under 7"),
+                      "an off under another script thread is noticed");
+                const int offs = g_calls["FREEZE_ENTITY_POSITION"];
+                ticks(3);
+                check(g_calls["FREEZE_ENTITY_POSITION"] == offs, "... and not repeated while thread 7 does not run the plugin");
+                g_tid = 7;
+                ticks(3);
+                check(g_calls["FREEZE_ENTITY_POSITION"] == offs + 1 && g_last_args["FREEZE_ENTITY_POSITION"] == std::vector<uint64_t>{0x1111, 0x2222, 0},
+                      "on thread 7's tick the off runs again, once (FREEZE_ENTITY_POSITION(player, 0))");
+                check(logged("FREEZE_ENTITY_POSITION(1111, 2222, 0) run again under script thread 7, which set it: cleared everywhere it was set"),
+                      "... and the log says it is cleared everywhere it was set");
+                check(logged("SET_ENTITY_COLLISION(1111, 2222, 1, 1, 0) run again under script thread 7, which set it: cleared everywhere it was set"),
+                      "the collision (kept per script too, set by 0) is given back the same way, with its own arguments");
+                g_tid = 0;
             }
         }
+        while (title(g_menu) != main_title && g_menu_shown) press(0x8);
+    }
+    // Player Related Options > Player Options: God Mode holds the damage flag and logs a read-back after on and off;
+    // Freeze Player reads the frozen flag back; Fast Run asks for 1.15 (the game drops a rate above it); Commit Suicide
+    // kills as the scripts do, reads IS_ENTITY_DEAD (the stub answers 0) and then forces it, each step in the log.
+    {
+        while (title(g_menu) != main_title && g_menu_shown) press(0x8);
+        auto go = [](const char *label) {
+            for (int i = 0; i < 60; ++i) {
+                if (selected(g_menu).rfind(label, 0) == 0) return true;
+                press(0x80);
+            }
+            return false;
+        };
+        auto logged = [](const char *text) {
+            for (const auto &l : g_logs)
+                if (l.find(text) != std::string::npos) return true;
+            return false;
+        };
+        bool there = go("Player Related Options");
+        if (there) { press(0x4); there = go("Player Options"); }
+        if (there) press(0x4);
+        check(there, "Player Related Options > Player Options opens");
+        if (there && go("God Mode")) {
+            press(0x4);
+            wait_real(900);
+            check(g_last_args["SET_ENTITY_CAN_BE_DAMAGED"] == std::vector<uint64_t>{0x1111, 0x2222, 0}, "God Mode: SET_ENTITY_CAN_BE_DAMAGED(player, 0)");
+            check(logged("vimenu: check God Mode on: can be damaged 0, health 0, max health 0, script thread 0"), "... and a read-back after it in the log");
+            press(0x4);
+            wait_real(900);
+            check(g_last_args["SET_ENTITY_CAN_BE_DAMAGED"] == std::vector<uint64_t>{0x1111, 0x2222, 1}, "God Mode off: SET_ENTITY_CAN_BE_DAMAGED(player, 1)");
+            check(logged("vimenu: check God Mode off: can be damaged"), "... and its read-back");
+        } else check(false, "God Mode is on Player Options");
+        if (there && go("Freeze Player")) {
+            press(0x4);
+            press(0x4);
+            wait_real(900);
+            check(g_last_args["FREEZE_ENTITY_POSITION"] == std::vector<uint64_t>{0x1111, 0x2222, 0}, "Freeze Player on and off: FREEZE_ENTITY_POSITION(player, 0) last");
+            check(logged("vimenu: check Freeze Player off: entity frozen flag 0, script thread 0"), "... and a read-back after the off");
+        } else check(false, "Freeze Player is on Player Options");
+        if (there && go("Fast Run")) {
+            press(0x4);
+            ticks(4);
+            const auto &a = g_last_args["SET_PED_MOVE_RATE_OVERRIDE"];
+            check(a.size() == 3 && as_f32(a[2]) == 1.15f, "Fast Run asks for move rate 1.15, the most the game takes");
+            wait_real(400);
+            press(0x4);
+            ticks(4);
+            check(as_f32(g_last_args["SET_PED_MOVE_RATE_OVERRIDE"][2]) == 1.0f, "... and 1.0 again when off");
+            check(logged("vimenu: check move rate 1.15 held: top speed on foot"), "... and the top speed with it in the log");
+        } else check(false, "Fast Run is on Player Options");
+        if (there && go("Commit Suicide")) {
+            press(0x4);
+            ticks(2);
+            const auto &h = g_last_args["SET_ENTITY_HEALTH"];
+            check(h == std::vector<uint64_t>{0x1111, 0x2222, 0, 0, 0, 1, 1}, "Commit Suicide: SET_ENTITY_HEALTH(player, 0, no killer, 1, 1), as the scripts kill");
+            wait_real(3200);
+            check(logged("vimenu: check suicide: IS_ENTITY_DEAD read 0 after the scripts' kill"), "... still alive (the stub): said in the log");
+            check(g_last_args["SET_ENTITY_HEALTH"] == std::vector<uint64_t>{0x1111, 0x2222, 0, 0, 0, 0, 0}, "... then the health set without the protection check");
+            check(logged("vimenu: check suicide (the forced kill): dead 0, health 0, can be damaged 0"), "... and the final read-back logged");
+        } else check(false, "Commit Suicide is on Player Options");
+        while (title(g_menu) != main_title && g_menu_shown) press(0x8);
+    }
+    // Super Jump (Experimental): the jump button with the menu closed gives an upward speed every tick for 300 ms, damage
+    // off meanwhile, and the jump's height in the log 4 s later.
+    {
+        while (title(g_menu) != main_title && g_menu_shown) press(0x8);
+        auto go = [](const char *label) {
+            for (int i = 0; i < 60; ++i) {
+                if (selected(g_menu).rfind(label, 0) == 0) return true;
+                press(0x80);
+            }
+            return false;
+        };
+        auto logged = [](const char *text) {
+            for (const auto &l : g_logs)
+                if (l.find(text) != std::string::npos) return true;
+            return false;
+        };
+        bool there = go("Misc Settings");
+        if (there) { press(0x4); there = go("Experimental Features"); }
+        const bool was_on = there && right_of_selected(g_menu) == "[x]";
+        if (there && !was_on) press(0x4);
+        while (title(g_menu) != main_title && g_menu_shown) press(0x8);
+        there = there && go("Player Related Options");
+        if (there) { press(0x4); there = go("Player Options"); }
+        if (there) { press(0x4); there = go("Super Jump"); }
+        if (there) press(0x4);
+        check(there && right_of_selected(g_menu) == "[x]", "Super Jump on (Experimental)");
+        if (there) {
+            for (int i = 0; i < 8 && g_menu_shown; ++i) press(0x8);
+            const int kicks = g_calls["SET_ENTITY_VELOCITY"];
+            press(0x4); // A: jump
+            wait_real(1000);
+            const int k = g_calls["SET_ENTITY_VELOCITY"] - kicks;
+            check(k >= 2, ("the jump button gives upward speed tick after tick (" + std::to_string(k) + " SET_ENTITY_VELOCITY)").c_str());
+            const auto &v = g_last_args["SET_ENTITY_VELOCITY"];
+            check(v.size() == 4 && as_f32(v[3]) == 16.0f, "... 16 m/s up");
+            check(g_last_args["SET_ENTITY_CAN_BE_DAMAGED"] == std::vector<uint64_t>{0x1111, 0x2222, 0}, "... with damage off for the landing");
+            check(logged("vimenu: check super jump (right after the kicks): velocity"), "... and the speed it kept read back");
+            wait_real(3500);
+            check(logged("vimenu: check super jump: "), "the jump's height in the log 4 s later");
+            wait_real(2000);
+            check(g_last_args["SET_ENTITY_CAN_BE_DAMAGED"] == std::vector<uint64_t>{0x1111, 0x2222, 1}, "damage on again after the landing");
+            press(0x800 | 0x200); // the menu again
+            while (title(g_menu) != main_title && g_menu_shown) press(0x8);
+            there = go("Player Related Options");
+            if (there) { press(0x4); there = go("Player Options"); }
+            if (there) { press(0x4); there = go("Super Jump"); }
+            if (there) press(0x4);
+            check(there && right_of_selected(g_menu) == "[ ]", "Super Jump off");
+        }
+        while (title(g_menu) != main_title && g_menu_shown) press(0x8);
+        there = !was_on && go("Misc Settings");
+        if (there) { press(0x4); there = go("Experimental Features"); }
+        if (there && right_of_selected(g_menu) == "[x]") press(0x4);
+        while (title(g_menu) != main_title && g_menu_shown) press(0x8);
+    }
+    // Emotes (vimenu_anims.txt = asi/test/anims_fixture.txt, vimenu_emote_names.txt = asi/test/emote_names_fixture.txt):
+    // Every Animation by the '@' parts of the names, a dictionary's clips by their plain names, and one played
+    // (Experimental on): the dictionary requested, then PLAY_ENTITY_SCRIPTED_ANIM with the dictionary and clip hashes in
+    // its parameter block. Categories by plain name, and the game's files by keyword under By Animation File.
+    {
+        while (title(g_menu) != main_title && g_menu_shown) press(0x8);
+        auto go = [](const char *label) {
+            for (int i = 0; i < 60; ++i) {
+                if (selected(g_menu).rfind(label, 0) == 0) return true;
+                press(0x80);
+            }
+            return false;
+        };
+        auto joaat = [](const char *s) {
+            uint32_t h = 0;
+            for (; *s; ++s) { h += static_cast<uint8_t>(*s); h += h << 10; h ^= h >> 6; }
+            h += h << 3; h ^= h >> 11; h += h << 15;
+            return h;
+        };
+        bool there = go("Misc Settings");
+        if (there) { press(0x4); there = go("Experimental Features"); }
+        const bool was_on = there && right_of_selected(g_menu) == "[x]";
+        if (there && !was_on) press(0x4);
+        check(there && right_of_selected(g_menu) == "[x]", "Misc Settings > Experimental Features on for the Emotes test");
+        while (title(g_menu) != main_title && g_menu_shown) press(0x8);
+        there = go("Emotes");
+        check(there, "Emotes is on the main menu");
+        if (there) {
+            press(0x4);
+            check(g_menu.find("Cancel Emote") != std::string::npos && g_menu.find("Every Animation") != std::string::npos &&
+                      g_menu.find("Categories") != std::string::npos && g_menu.find("Search") != std::string::npos,
+                  "it shows Cancel Emote, Search, Categories and Every Animation");
+            there = go("Every Animation");
+            if (there) press(0x4);
+            check(there && title(g_menu).find("EVERY ANIMATION") != std::string::npos, "Every Animation opens");
+            check(g_menu.find("ambient@scenari") != std::string::npos && g_menu.find("dance@rock@med") != std::string::npos &&
+                      g_menu.find("gameplay@gestures@amb@jason@standing") != std::string::npos &&
+                      g_menu.find("(name not known)") != std::string::npos,
+                  "... with the name parts joined where there is one way on, and the hash-only dictionaries apart");
+            show("Every Animation");
+            there = go("gameplay@gestures@amb@jason@standing");
+            if (there) press(0x4);
+            check(there && g_menu.find("Middle Finger (Aggressive, Jason)") != std::string::npos &&
+                      g_menu.find("Dismiss (Angry, Jason)") != std::string::npos,
+                  "a dictionary with nothing under it opens its clips, by their plain names");
+            there = go("Middle Finger");
+            check(there && g_menu.find("aggro_agg_midfinger_fronthigh_r_001") != std::string::npos &&
+                      g_menu.find("gestures@amb@jason@standing", g_menu.find("aggro_agg_midfinger")) != std::string::npos,
+                  "... the game's names in the description");
+            if (there) {
+                const int req = g_calls["REQUEST_ANIM_DICT"], plays = g_calls["PLAY_ENTITY_SCRIPTED_ANIM"];
+                press(0x4);
+                wait_real(500);
+                const uint32_t d = joaat("gameplay@gestures@amb@jason@standing"), c = joaat("aggro_agg_midfinger_fronthigh_r_001");
+                check(g_calls["REQUEST_ANIM_DICT"] > req && g_last_args["REQUEST_ANIM_DICT"] == std::vector<uint64_t>{d},
+                      "A on a clip requests its dictionary (REQUEST_ANIM_DICT(joaat of the name))");
+                const auto &a = g_last_args["PLAY_ENTITY_SCRIPTED_ANIM"];
+                bool block = false;
+                if (g_calls["PLAY_ENTITY_SCRIPTED_ANIM"] > plays && a.size() == 3 && a[0] == 0x1111 && a[1] == 0x2222 && a[2]) {
+                    const auto *p = reinterpret_cast<const uint32_t *>(a[2]);
+                    block = p[2] == d && p[3] == c;
+                }
+                check(block, "... then plays it on the player (PLAY_ENTITY_SCRIPTED_ANIM(player, block with the two hashes))");
+            }
+            while (title(g_menu) != main_title && g_menu_shown) press(0x8);
+            there = go("Emotes");
+            if (there) { press(0x4); there = go("Recently Played"); }
+            if (there) press(0x4);
+            check(there && g_menu.find("Middle Finger (Aggressive, Jason)") != std::string::npos, "Recently Played lists it by name");
+            while (title(g_menu) != main_title && g_menu_shown) press(0x8);
+            there = go("Emotes");
+            if (there) { press(0x4); there = go("Categories"); }
+            if (there) { press(0x4); there = go("Dancing"); }
+            if (there) press(0x4);
+            check(there && g_menu.find("Lean On Bar, Dance Rock (Female)") != std::string::npos &&
+                      g_menu.find("Lean On Bar, Dance Rock (Male)") != std::string::npos,
+                  "Categories > Dancing lists the dances by name");
+            show("Categories > Dancing");
+            if (there) press(0x8);
+            there = there && go("By Animation File");
+            if (there) { press(0x4); there = go("Dances"); }
+            if (there) press(0x4);
+            check(there && g_menu.find("female_a@average@base") != std::string::npos,
+                  "Categories > By Animation File > Dances lists the dance dictionaries");
+        }
+        while (title(g_menu) != main_title && g_menu_shown) press(0x8);
+        // Back as it was (the later tests count on it).
+        there = !was_on && go("Misc Settings");
+        if (there) { press(0x4); there = go("Experimental Features"); }
+        if (there && right_of_selected(g_menu) == "[x]") press(0x4);
         while (title(g_menu) != main_title && g_menu_shown) press(0x8);
     }
     // Ped Models > All People & Animals: the groups with their counts, then a group's people by name.

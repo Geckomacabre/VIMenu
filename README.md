@@ -7,15 +7,42 @@ with larp's overlay.
 This is an independent project. It is not affiliated with Rockstar Games, Take-Two or the vMenu
 authors. It only follows vMenu's layout, so anyone who has used vMenu will feel at home.
 
+## What's new
+
+- **Controller support, and a switch for it.** RB + D-pad Right opens the menu, the D-pad moves, A selects and B
+  goes back. Misc Settings > **Controller Controls The Menu** (`Controller=` in `vimenu.ini`, on by default) turns
+  that off: then only the keyboard opens and drives the menu, and the controller keeps playing the game while it is
+  open.
+- **No missed keys at low frame rates.** Keys are read by a thread of their own every 2 ms instead of once a game
+  frame, so a short tap at 20-30 fps is never lost and a held arrow repeats (faster the longer it is held).
+- **Toggles that really turn off.** God Mode now holds the game's damage flag and gives it back when it goes off;
+  Freeze Player, Invisible, collision and Everyone Ignore Player are undone under the same game script that set them
+  (the game keeps those per script); Unlimited Ammo, No Reload and Everyone Ignore Player are set back when switched
+  off. The results are read back and written to the log.
+- **Fixed:** Commit Suicide (God Mode off first, then the kill the game's scripts use, forced if you are still alive);
+  Fast Run and Fast Swim (1.15, the highest move rate the game takes, held every frame; it ignored 1.49); Super Jump and
+  Beast Mode (on the jump button, A or Space, with no damage from the landing); the population sliders (every frame).
+- **Drawn in vMenu's look** (banner, subtitle bar, white selected row, tick boxes, description box) on a larp that
+  gives plugins its drawing calls; an older larp still gets the text panel.
+- **New pages:** Emotes (every animation of the game, see below), Criminal Profile, Clothing (one piece off at a
+  time), Police & Emergency vehicles, Animal Attack (B while you are an animal you became from the menu). Wear Outfit
+  and weapon giving work through larp's outfit and give wrappers.
+- **vimp multiplayer:** with vimp loaded and joined, the vehicles you spawn are shared with the other players.
+
 ## What it does
 
 The main menu follows vMenu's order:
 
 - **Player Related Options**: god mode, never wanted, invisibility, unlimited stamina, no ragdoll,
-  heal, move and swim speed, Ped Models (become any person or animal of the game, or the person nearest you; spawn
-  people beside you; back to your own character), appearance (Undress Me, Dress Me Again), saved
+  heal, move and swim speed, super jump, Criminal Profile (see and set Jason's and Lucia's), Ped Models (become any
+  person or animal of the game, or the person nearest you; spawn people beside you; back to your own character; an
+  animal you became can attack), appearance (Undress Me, Dress Me Again, Clothing one piece at a time, outfits), saved
   peds, weapons and loadouts.
-- **Vehicle Related Options**: spawning (by name or category), repair, god mode, doors, windows,
+- **Emotes**: every animation of the game, laid out after rpemotes: Cancel Emote, Search, Categories (dances,
+  gestures, leaning, sitting, smoking, ...), Every Animation by name, Favorites and Recently Played. It needs the
+  animation list (see "Data kept on your machine").
+- **Vehicle Related Options**: spawning (by name or category, and Police & Emergency: this area's police car as the
+  game picks it, or a force's styled vehicles), repair, god mode, doors, windows,
   extras, wheels and tyres, speed boost and limiter, handling, paint and styling (with the look data,
   see below).
 - **World Related Options**: time and weather, gravity, waves, population.
@@ -46,22 +73,33 @@ script wrappers for them.
   - version 1: the menu panel, the HUD panel, holding input while open, pad buttons;
   - version 2: spawning and appearance changes through the game's script wrappers;
   - version 3: pressing pad buttons for the game (Add Money and the other cheat codes);
-  - version 4: pad sticks and triggers, and keeping some of them from the game (No Clip on a pad).
+  - version 4: pad sticks and triggers, and keeping some of them from the game (No Clip on a pad);
+  - version 5: keeping only the keyboard from the game, so the controller keeps playing while the menu is driven
+    from the keyboard (Controller off).
+
+  Wear Outfit and weapon giving need a larp with the outfit and give wrappers; an older one refuses them and the page
+  says so. The vMenu-look drawing needs the Script Hook VI drawing calls (`shvi_plugin_load`); without them the menu is
+  a text panel.
 
 ## Install
 
 Put `vimenu.asi` in Script Hook VI's `scripts` folder and start larp with `LARP_SHVI=1`. The menu's
-settings file, `vimenu.ini`, and its other files are written beside it.
+settings file, `vimenu.ini`, and its other files (saved places and vehicles, emote favorites in `vimenu_emotes.txt`)
+are written beside it. For Emotes, put `vimenu_anims.txt` (and, for plain names, `vimenu_emote_names.txt`) there too.
 
 ## Controls
 
 - Open / close: **F5**, or **RB + D-pad Right** on a pad.
-- Move: arrow keys / numpad 8 2 4 6, or the D-pad. Left / right change a value.
+- Move: arrow keys / numpad 8 2 4 6, or the D-pad. Left / right change a value. Held arrows repeat.
 - Select: Enter / numpad 5, or A. Back: Backspace / numpad 0, or B.
-- While the menu is open the game gets no input.
+- With Controller on (the default), the game gets no input while the menu is open. With Controller off, the pad does
+  not open or move the menu, and only the keyboard is kept from the game (larp API version 5; an older larp keeps all
+  input from it).
+- Super Jump and Beast Mode (Experimental) jump on A or Space, with the menu closed.
 
-`vimenu.ini`, section `[VIMenu]`: `OpenKey` (F1 to F12, or a virtual-key number) and
-`OpenPadButtons` (GameInput button bits as a number, 0 for none; RB + Right is `0xA00`).
+`vimenu.ini`, section `[VIMenu]`: `OpenKey` (F1 to F12, or a virtual-key number),
+`OpenPadButtons` (GameInput button bits as a number, 0 for none; RB + Right is `0xA00`) and `Controller` (1: the
+controller opens and drives the menu too; 0: keyboard only). The Misc Settings row changes `Controller` and saves it.
 
 ## Build
 
@@ -72,7 +110,8 @@ asi\Build.cmd
 ```
 
 The result is `build\vimenu.asi`. The offline check (no game needed) loads it with a stand-in host
-and walks every page:
+and walks every page, presses the fixed toggles and checks the calls they make, and opens Emotes with the small
+animation list in `asi\test`:
 
 ```
 asi\test\Run.cmd path\to\ScriptHookVI.dll
@@ -80,14 +119,30 @@ asi\test\Run.cmd path\to\ScriptHookVI.dll
 
 ## Data kept on your machine
 
-`vi_vehicle_data.hpp` (the map's named places with their coordinates, and the vehicle look recipe
-names) is made from the game and is not in this repository. Without it the menu builds and runs,
-without the Map place categories under Teleport and the vehicle paint, neon, tint and styling
-lists. With it beside the other files, they come back.
+These are made from the game's files and are not in this repository. The menu builds and runs without
+any of them; the tools that make them are not included.
+
+- `vi_vehicle_data.hpp` (the map's named places with their coordinates, and the vehicle look recipe
+  names). Without it there are no Map place categories under Teleport and no vehicle paint, neon, tint and
+  styling lists. With it beside the other files, they come back.
+- `emergency_data.hpp` (Police & Emergency: the police forces, each force's styled vehicles as a base model plus
+  its look recipes, and the police population sets). Without it the page has only Police Car For This Area, which
+  the game picks itself. With it beside the other files, the forces and sets come back. Its namespace is
+  `vx::vi::vehicle::emergency`, with `forces`, `styles` and `police_sets`; the stand-in in `vi_vehicle.hpp` shows
+  their shapes.
+- `vimenu_anims.txt`, read at run time from beside `vimenu.asi`: the game's animations for Emotes, one clip
+  dictionary a line, `dictionary<TAB>clip<TAB>clip...`; a dictionary known only by its hash is written
+  `#xxxxxxxx`. Lines starting with `//` are skipped. Without it Emotes says the list is missing.
+- `vimenu_emote_names.txt`, beside it too (optional): plain names, `category<TAB>name<TAB>dictionary<TAB>clip`.
+  Without it Emotes shows the game's own names and sorts by keyword.
+
+Criminal Profile reads and writes the game's own record at addresses found for one build of the game. It first
+checks that build is the one running; on any other the page says it is not available.
 
 ## Credits
 
 - [vMenu](https://github.com/TomGrobbe/vMenu): the menu layout this follows (no code taken).
+- rpemotes-reborn: the Emotes page's layout (no code taken).
 - [chiev-vi](https://github.com/Lechefdev/chiev-vi) (GPL-3.0): the person and animal model list
   (`ped_models.inc`), and how a plugin can create things through the game's script wrappers.
 - gta6-menu-base: native names and argument lists (`natives_more.hpp`) and prop names

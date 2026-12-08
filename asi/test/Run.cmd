@@ -18,6 +18,9 @@ rem A copy of the plugin in a folder of its own: its ini and files land there, n
 if exist build\test\run rmdir /s /q build\test\run
 mkdir build\test\run
 copy /y build\vimenu.asi build\test\run\vimenu.asi >nul
+rem A small animation list, so the Emotes pages have something to show.
+copy /y asi\test\anims_fixture.txt build\test\run\vimenu_anims.txt >nul
+copy /y asi\test\emote_names_fixture.txt build\test\run\vimenu_emote_names.txt >nul
 build\test\harness.exe "%SHVI%" build\test\run\vimenu.asi
 set code=%errorlevel%
 cl /nologo /W4 /EHsc /MT /std:c++17 /DNOMINMAX /Fobuild\test\ asi\test\ini_test.cpp /link /out:build\test\ini_test.exe

@@ -182,9 +182,14 @@ constexpr wrapper_route wrapper_routes[] = {
     // Task<Look> (0xF80), the type its own look natives are called with.
     {0x7CB2C44217AD78A0ull, 0xFFFFFF05u, 13, "look finalize"},
     {0xCB938A84ADA7AA53ull, 0xFFFFFF06u, 13, "look apply"},
+    // Outfits: larp's outfit wrapper (the ped wrapper re-aimed at the ped outfit native, larp 2026-12-07; an older
+    // larp answers it unsupported and the page says refused).
+    {0x0D705C30D6E46F42ull, 0xFFFFFF07u, 13, "look outfit"},
+    // Weapons: larp's give wrapper (re-aimed at VI_GIVE_ITEM_TO_PED_ASYNC, larp 2026-12-07).
+    {0xF6B90B9A3B4F8493ull, 0xFFFFFF08u, 13, "give weapon"},
 };
 constexpr uint64_t look_task_type = 0xF80;
-bool is_look_route(const wrapper_route &r) { return r.offset == 0xFFFFFF05u || r.offset == 0xFFFFFF06u; }
+bool is_look_route(const wrapper_route &r) { return r.offset == 0xFFFFFF05u || r.offset == 0xFFFFFF06u || r.offset == 0xFFFFFF07u || r.offset == 0xFFFFFF08u; }
 // Becoming any person: chiev-vi's player switch (their core's sentinel 0xFFFFFF04: the engine's own switch on a
 // person's ped), which larp runs as script_call(native, 0xFFFFFF04, the person's 2 cells) -> 1 switched, 2 already
 // the player, 0 refused. CHANGE_PLAYER_PED switches only between Jason and Lucia. The pages post this made-up hash
@@ -215,9 +220,25 @@ void wrapper_cells(const wrapper_route &r, const uint64_t *in, uint32_t n, uint6
         out[7] = 1ull << 16;
         out[8] = 1ull << 40;
         out[10] = 0xBF800000ull << 32;
+        // A styled vehicle (police cars and the like): the population set at +0x08 and its entry at +0x3C, as the
+        // game's own spawner passes them (native.ysc.cs func_02CD4A). Left out (0) for a plain model, as before.
+        const uint32_t style = static_cast<uint32_t>(cell(1));
+        if (style) {
+            out[1] = style;
+            out[7] |= cell(7) & 0xFFFFFFFF00000000ull;
+        }
     } else if (r.offset == 0xFFFFFF05u) {
         out[0] = cell(0);         // the appearance request; token 0; the task type (the native's 3rd cell)
         out[2] = look_task_type;
+    } else if (r.offset == 0xFFFFFF08u) {
+        for (int i = 0; i < 8; ++i)
+            out[i] = cell(i);     // the ped (2 cells), the 48-byte give request (6); token 0; the task type (10th cell)
+        out[9] = look_task_type;
+    } else if (r.offset == 0xFFFFFF07u) {
+        out[0] = cell(0);         // the ped (2 cells), the outfit hash; token 0; the task type (the native's 5th cell)
+        out[1] = cell(1);
+        out[2] = cell(2) & 0xFFFFFFFFull;
+        out[4] = look_task_type;
     } else if (r.offset == 0xFFFFFF06u) {
         out[0] = cell(0);         // the ped (2 cells), the request; token 0; the task type (the native's 5th cell)
         out[1] = cell(1);
@@ -279,6 +300,149 @@ void release_held(uint64_t now) {
     }
 }
 
+// ---------------------------------------------------------------- calls the game keeps per script
+
+// On a ped, some natives set no flag: they add or remove an entry keyed by (the calling script's thread id,
+// 0x48391B87) in a set the ped keeps per feature, and the feature holds while any entry is left (b99f876b: add 0x1A33B30,
+// remove 0x1171240, the thread id from 0x11712A0 = the current script thread of the title's thread block +0x1478).
+// Every native that reaches them, found by scanning .text for calls to both (2026-12-07), with the set and the flag
+// value (cell 2) that adds:
+//   SET_ENTITY_INVINCIBLE   0x3C26990 set 1, adds on 1      FREEZE_ENTITY_POSITION 0x3C32630 set 0, adds on 1
+//   SET_ENTITY_COLLISION    0x3C27BA0 set 2, adds on 0      SET_ENTITY_VISIBLE     0x3C259A0 set 3, adds on 0
+//   SET_EVERYONE_IGNORE_PLAYER 0x3E96610 set 7, adds on 1   (and SET_POLICE_IGNORE_PLAYER, two unnamed: not used here)
+// larp runs this plugin on whichever game script makes the first native call of a frame, so a clear can run under
+// another script than its set and remove nothing (the likely cause of God Mode and Freeze staying on, 2026-12-07).
+// GET_ID_OF_THIS_THREAD returns that same id (0x4468FF0 calls 0x11712A0), so each set is recorded with the thread it
+// ran under, and a clear is run again, with its own arguments, on a tick of each thread a set ran under, until none is
+// left (60 s at most). Each step is logged. Vehicles and objects take another branch (a plain flag): recording them
+// does no harm.
+struct owner_ledger {
+    struct rule { uint64_t hash; bool adds_on_nonzero; };
+    struct entry {
+        uint64_t hash, e0, e1;
+        std::vector<int32_t> threads; // the threads a set ran under, not yet cleared there
+        std::vector<uint64_t> clear;  // the clear call's arguments, run again
+        uint64_t off_until = 0;       // a clear waits for those threads' ticks until then (0: none waiting)
+        uint64_t last = 0;
+    };
+    std::vector<rule> rules;
+    std::vector<entry> entries;
+    uint64_t hash_thread = 0;
+
+    void init() {
+        const std::pair<const char *, bool> keyed[] = {{"SET_ENTITY_INVINCIBLE", true}, {"FREEZE_ENTITY_POSITION", true},
+                                                       {"SET_EVERYONE_IGNORE_PLAYER", true}, {"SET_ENTITY_COLLISION", false},
+                                                       {"SET_ENTITY_VISIBLE", false}};
+        for (const auto &k : keyed)
+            if (const auto *n = vx::trainer::find(k.first)) rules.push_back({n->hash, k.second});
+        if (const auto *n = vx::trainer::find("GET_ID_OF_THIS_THREAD")) hash_thread = n->hash;
+    }
+    const rule *scoped(uint64_t hash, uint32_t argc) const {
+        if (!hash_thread || argc < 3) return nullptr;
+        for (const auto &r : rules)
+            if (r.hash == hash) return &r;
+        return nullptr;
+    }
+    static const char *name(uint64_t hash) {
+        for (const auto &n : vx::nat::all)
+            if (n.hash == hash) return n.name;
+        return "?";
+    }
+    // The script thread this tick runs under (the id the game keys those entries with).
+    int32_t this_thread() const {
+        g_shvi.nativeInit(hash_thread);
+        const uint64_t *r = g_shvi.nativeCall();
+        return r ? static_cast<int32_t>(r[0]) : 0;
+    }
+    static std::string list(const std::vector<int32_t> &t) {
+        std::string s;
+        for (int32_t v : t) s += (s.empty() ? "" : ", ") + std::to_string(v);
+        return s;
+    }
+    static std::string call_text(uint64_t hash, const std::vector<uint64_t> &a) {
+        std::string s = std::string(name(hash)) + "(";
+        char b[24];
+        for (size_t i = 0; i < a.size(); ++i) {
+            snprintf(b, sizeof(b), "%s%llx", i ? ", " : "", static_cast<unsigned long long>(a[i]));
+            s += b;
+        }
+        return s + ")";
+    }
+    entry *get(uint64_t hash, uint64_t e0, uint64_t e1, bool make) {
+        for (auto &e : entries)
+            if (e.hash == hash && e.e0 == e0 && e.e1 == e1) return &e;
+        if (!make) return nullptr;
+        if (entries.size() >= 64) {
+            // Oldest without a clear waiting goes (vehicles held invincible, peds left frozen by their pages...).
+            auto old = entries.end();
+            for (auto it = entries.begin(); it != entries.end(); ++it)
+                if (!it->off_until && (old == entries.end() || it->last < old->last)) old = it;
+            if (old == entries.end()) return nullptr;
+            entries.erase(old);
+        }
+        entries.push_back({hash, e0, e1, {}, {}, 0, 0});
+        return &entries.back();
+    }
+    // After one of those calls ran under `tid`.
+    void ran(const rule &r, const uint64_t *a, uint32_t argc, int32_t tid, uint64_t now) {
+        const bool adds = (static_cast<uint32_t>(a[2]) != 0) == r.adds_on_nonzero;
+        const std::vector<uint64_t> args(a, a + argc);
+        entry *e = get(r.hash, a[0], a[1], adds);
+        if (!e) return;
+        e->last = now;
+        if (adds) {
+            if (std::find(e->threads.begin(), e->threads.end(), tid) == e->threads.end()) {
+                e->threads.push_back(tid);
+                if (e->threads.size() <= 6)
+                    log("vimenu: %s ran under script thread %d (set under: %s)", call_text(r.hash, args).c_str(), tid,
+                        list(e->threads).c_str());
+            }
+            e->off_until = 0; // set again: no clear waits
+            return;
+        }
+        const bool here = std::find(e->threads.begin(), e->threads.end(), tid) != e->threads.end();
+        e->threads.erase(std::remove(e->threads.begin(), e->threads.end(), tid), e->threads.end());
+        if (e->threads.empty()) {
+            log("vimenu: %s ran under script thread %d%s", call_text(r.hash, args).c_str(), tid,
+                here ? ", the one it was set under: cleared" : " (no set of ours recorded)");
+            entries.erase(entries.begin() + (e - entries.data()));
+            return;
+        }
+        e->clear = args;
+        e->off_until = now + 60000;
+        log("vimenu: %s ran under script thread %d, but it was set under %s: run again on their ticks",
+            call_text(r.hash, args).c_str(), tid, list(e->threads).c_str());
+    }
+    // Once a tick: clears that wait, run under the threads that set them.
+    void tick(uint64_t now) {
+        bool waiting = false;
+        for (const auto &e : entries) waiting |= e.off_until != 0;
+        if (!waiting) return;
+        const int32_t tid = this_thread();
+        for (size_t i = 0; i < entries.size();) {
+            entry &e = entries[i];
+            if (!e.off_until) { ++i; continue; }
+            if (now > e.off_until) {
+                log("vimenu: %s: script thread(s) %s never ran this plugin again in 60 s: still set there",
+                    call_text(e.hash, e.clear).c_str(), list(e.threads).c_str());
+                entries.erase(entries.begin() + i);
+                continue;
+            }
+            if (std::find(e.threads.begin(), e.threads.end(), tid) == e.threads.end()) { ++i; continue; }
+            g_shvi.nativeInit(e.hash);
+            for (uint64_t v : e.clear) g_shvi.nativePush64(v);
+            g_shvi.nativeCall();
+            e.threads.erase(std::remove(e.threads.begin(), e.threads.end(), tid), e.threads.end());
+            log("vimenu: %s run again under script thread %d, which set it: %s", call_text(e.hash, e.clear).c_str(), tid,
+                e.threads.empty() ? "cleared everywhere it was set" : ("still set under " + list(e.threads)).c_str());
+            if (e.threads.empty()) { entries.erase(entries.begin() + i); continue; }
+            ++i;
+        }
+    }
+};
+
+owner_ledger g_owners;
+
 // ---------------------------------------------------------------- the channel's host
 
 // Makes the channel the pages post to, and runs their calls on the script thread.
@@ -311,6 +475,7 @@ struct channel_host {
         b->nslots = vx::tr::slots;
         b->base = reinterpret_cast<uint64_t>(GetModuleHandleW(nullptr));
         b->ready.store(1, std::memory_order_release);
+        g_owners.init();
         return true;
     }
 
@@ -356,12 +521,16 @@ struct channel_host {
         }
         if (first)
             g_calls.note(s, args, argc, text, now);
+        const owner_ledger::rule *scoped = g_owners.scoped(s.hash, argc);
+        const int32_t tid = scoped ? g_owners.this_thread() : 0;
         g_shvi.nativeInit(s.hash);
         for (uint32_t i = 0; i < argc; ++i)
             g_shvi.nativePush64(args[i]);
         const uint64_t *r = g_shvi.nativeCall();
         for (int i = 0; i < vx::tr::rets; ++i)
             s.ret[i] = r ? r[i] : 0;
+        if (scoped)
+            g_owners.ran(*scoped, args, argc, tid, now);
         ++s.calls;
         ++b->calls;
         return true;
@@ -467,6 +636,7 @@ struct channel_host {
         b->beat.fetch_add(1, std::memory_order_relaxed);
         if (!g_held.empty())
             release_held(now);
+        g_owners.tick(now);
         for (auto &s : b->s) {
             switch (s.state.load(std::memory_order_acquire)) {
             case vx::tr::POSTED:
@@ -504,14 +674,63 @@ bool game_in_front() {
     return pid == GetCurrentProcessId();
 }
 
-// Every key's state now, and which went down since the last tick.
+// Keys are read by a thread of their own every 2 ms, not once a game frame: at 20-30 fps a tap shorter than a frame
+// was missed, and a held arrow never repeated. The thread counts presses per key (held arrow / page keys repeat after
+// 350 ms, then every 60 ms, by the clock); each tick takes one press per key, so presses made faster than the frame
+// rate are not lost but come one a tick.
+std::atomic<uint16_t> g_key_presses[256];
+std::atomic<bool> g_key_down[256];
+
+bool repeats(int vk) {
+    switch (vk) {
+    case VK_UP: case VK_DOWN: case VK_LEFT: case VK_RIGHT: case VK_PRIOR: case VK_NEXT: case VK_BACK:
+    case VK_NUMPAD2: case VK_NUMPAD4: case VK_NUMPAD6: case VK_NUMPAD8:
+        return true;
+    default:
+        return false;
+    }
+}
+
+DWORD WINAPI key_thread(void *) {
+    bool down[256] = {};
+    ULONGLONG next_repeat[256] = {};
+    for (;;) {
+        const bool front = game_in_front();
+        const ULONGLONG now = GetTickCount64();
+        for (int vk = 1; vk < 256; ++vk) {
+            const bool d = front && (GetAsyncKeyState(vk) & 0x8000) != 0;
+            if (d && !down[vk]) {
+                g_key_presses[vk].fetch_add(1, std::memory_order_relaxed);
+                next_repeat[vk] = now + 350;
+            } else if (d && repeats(vk) && now >= next_repeat[vk]) {
+                // At most a few queued, so a long hold doesn't run on after the key is let go.
+                if (g_key_presses[vk].load(std::memory_order_relaxed) < 2)
+                    g_key_presses[vk].fetch_add(1, std::memory_order_relaxed);
+                next_repeat[vk] = now + 60;
+            }
+            down[vk] = d;
+            g_key_down[vk].store(d, std::memory_order_relaxed);
+        }
+        Sleep(2);
+    }
+}
+
+// Every key's state now, and one press per key that went down (or repeated) since the last tick.
 void poll_keys() {
+    static bool started = false;
+    if (!started) {
+        started = true;
+        if (HANDLE t = CreateThread(nullptr, 0, key_thread, nullptr, 0, nullptr))
+            CloseHandle(t);
+    }
     key_state &k = keys();
-    const bool front = game_in_front();
     for (int vk = 1; vk < 256; ++vk) {
-        const bool d = front && (GetAsyncKeyState(vk) & 0x8000) != 0;
-        k.pressed[vk] = d && !k.down[vk];
-        k.down[vk] = d;
+        uint16_t n = g_key_presses[vk].load(std::memory_order_relaxed);
+        bool took = false;
+        while (n > 0 && !(took = g_key_presses[vk].compare_exchange_weak(n, static_cast<uint16_t>(n - 1), std::memory_order_relaxed))) {
+        }
+        k.pressed[vk] = took;
+        k.down[vk] = g_key_down[vk].load(std::memory_order_relaxed) || took;
     }
 }
 
@@ -543,6 +762,15 @@ void load_settings() {
         sprintf_s(v, "0x%X", g_open_pad);
         reshade::set_config_value(nullptr, "VIMenu", "OpenPadButtons", static_cast<const char *>(v));
     }
+    n = sizeof(s) - 1;
+    if (reshade::get_config_value(nullptr, "VIMenu", "Controller", s, &n))
+        vx::vmenu::g_pad_menu = std::strtol(s, nullptr, 0) != 0;
+    else
+        reshade::set_config_value(nullptr, "VIMenu", "Controller", "1");
+    vx::vmenu::g_save_pad_menu = [] {
+        reshade::set_config_value(nullptr, "VIMenu", "Controller", vx::vmenu::g_pad_menu ? "1" : "0");
+        log("vimenu: controller %s", vx::vmenu::g_pad_menu ? "opens and drives the menu (RB + D-pad Right)" : "off for the menu (keyboard only)");
+    };
 }
 
 // ---------------------------------------------------------------- drawing (larp's overlay)
@@ -613,9 +841,189 @@ std::vector<std::string> wrap(const std::string &text, size_t width) {
     return lines;
 }
 
+// ---------------------------------------------------------------- drawing (vMenu's look, larp's overlay marks)
+
+// ScriptHook VI's SDK table (larp-hle shvi/sdk.rs Api, ABI 1.8): only its native calls are used, for larp's
+// UI_DRAW_RECT / UI_DRAW_TEXT. Those put rectangles and text on larp's overlay for the tick they are called in, so the
+// menu can be drawn as vMenu draws it (banner, subtitle bar, white selected row, checkboxes, description box) instead
+// of as a text panel. Without the table (an older larp) the text panel below is used.
+struct sdk_api {
+    uint32_t size;
+    uint16_t abi_major, abi_minor;
+    void *log, *game_name, *game_build, *is_blocked, *script_register, *module_unregister, *script_wait;
+    void (*native_init)(uint64_t);
+    void (*native_push64)(uint64_t);
+    uint64_t *(*native_call)();
+};
+const sdk_api *g_sdk = nullptr;
+
+// The SDK's name hash: "VI" tag | case-folded one-at-a-time.
+constexpr uint64_t name_hash(const char *s) {
+    uint32_t h = 0;
+    for (; *s; ++s) {
+        char c = *s;
+        if (c >= 'A' && c <= 'Z') c = static_cast<char>(c - 'A' + 'a');
+        h += static_cast<uint8_t>(c);
+        h += h << 10;
+        h ^= h >> 6;
+    }
+    h += h << 3;
+    h ^= h >> 11;
+    h += h << 15;
+    return 0x5649ull << 48 | h;
+}
+constexpr uint64_t UI_DRAW_RECT = name_hash("UI_DRAW_RECT");
+constexpr uint64_t UI_DRAW_TEXT = name_hash("UI_DRAW_TEXT");
+
+uint64_t fbits(float f) {
+    uint32_t u;
+    std::memcpy(&u, &f, 4);
+    return u;
+}
+constexpr uint32_t rgba(uint8_t r, uint8_t g, uint8_t b, uint8_t a = 255) {
+    return uint32_t(r) << 24 | uint32_t(g) << 16 | uint32_t(b) << 8 | a;
+}
+
+// In 1920x1080 pixels of the game's (16:9) picture.
+void ui_rect(float x, float y, float w, float h, uint32_t c) {
+    g_sdk->native_init(UI_DRAW_RECT);
+    for (uint64_t v : {fbits(x / 1920.f), fbits(y / 1080.f), fbits(w / 1920.f), fbits(h / 1080.f), uint64_t(c)})
+        g_sdk->native_push64(v);
+    g_sdk->native_call();
+}
+// `px` high; face 0 regular, 1 bold, 2 narrow; align 0 left, 1 centre, 2 right (at x).
+void ui_text(const std::string &t, float x, float y, float px, int face, uint32_t c, int align) {
+    if (t.empty()) return;
+    g_sdk->native_init(UI_DRAW_TEXT);
+    for (uint64_t v : {reinterpret_cast<uint64_t>(t.c_str()), fbits(x / 1920.f), fbits(y / 1080.f), fbits(px / 1080.f / 0.06f),
+                       uint64_t(face), uint64_t(c), uint64_t(align)})
+        g_sdk->native_push64(v);
+    g_sdk->native_call();
+}
+
+void draw_vmenu(const std::vector<vx::vmenu::item> &items, int page) {
+    using namespace vx::vmenu;
+    // vMenu / MenuAPI's measures at 1080p.
+    const float W = 500, HEADER = 110, BAR = 38, ROW = 38, FS = 22, PAD = 10;
+    const float x0 = g.right_side ? 1920 - W - 20 : 20, y0 = 20;
+    // Banner: a blue gradient, the title in white.
+    const int strips = 22;
+    for (int i = 0; i < strips; ++i) {
+        const float t = i / float(strips - 1);
+        const auto mix = [t](int a, int b) { return static_cast<uint8_t>(a + (b - a) * t); };
+        ui_rect(x0, y0 + HEADER * i / strips, W, HEADER / strips + 1, rgba(mix(37, 12), mix(117, 52), mix(222, 140), 250));
+    }
+    ui_text("VI Menu", x0 + W / 2, y0 + (HEADER - 58) / 2, 58, 1, rgba(255, 255, 255), 1);
+    // Subtitle bar: the page in blue capitals, the counter on the right.
+    float y = y0 + HEADER;
+    ui_rect(x0, y, W, BAR, rgba(0, 0, 0, 255));
+    std::string sub_title = title(page);
+    for (auto &c : sub_title) c = static_cast<char>(toupper(static_cast<unsigned char>(c)));
+    char counter[32];
+    sprintf_s(counter, "%d / %zu", items.empty() ? 0 : g.sel[page] + 1, items.size());
+    ui_text(cut(sub_title, 34), x0 + PAD, y + (BAR - FS) / 2, FS, 1, rgba(93, 182, 229), 0);
+    ui_text(counter, x0 + W - PAD, y + (BAR - FS) / 2, FS, 0, rgba(255, 255, 255), 2);
+    y += BAR;
+    // Rows: at most 10, scrolled to keep the selection in view.
+    const int rows = 10;
+    int &top = g.top[page];
+    const int sel = g.sel[page];
+    if (sel < top) top = sel;
+    if (sel >= top + rows) top = sel - rows + 1;
+    if (top > 0 && top + rows > static_cast<int>(items.size())) top = (std::max)(0, static_cast<int>(items.size()) - rows);
+    for (int i = top; i < static_cast<int>(items.size()) && i < top + rows; ++i) {
+        const item &it = items[i];
+        const bool on = i == sel;
+        ui_rect(x0, y, W, ROW, on ? rgba(240, 240, 240, 250) : rgba(0, 0, 0, 170));
+        const uint32_t fg = !it.enabled ? (on ? rgba(110, 110, 110) : rgba(130, 130, 130)) : on ? rgba(0, 0, 0) : rgba(255, 255, 255);
+        const float ty = y + (ROW - FS) / 2;
+        float right_room = 0;
+        const float rx = x0 + W - PAD;
+        switch (it.k) {
+        case kind::sub:
+            ui_text("\xE2\x86\x92\xE2\x86\x92\xE2\x86\x92", rx, ty, FS, 1, fg, 2); // →→→
+            right_room = 50;
+            break;
+        case kind::check: {
+            // vMenu's tick box: an outlined square, filled with a tick when on.
+            const float b = 22, bx = rx - b, by = y + (ROW - b) / 2;
+            const uint32_t edge = on ? rgba(0, 0, 0) : rgba(255, 255, 255);
+            ui_rect(bx, by, b, 2, edge); ui_rect(bx, by + b - 2, b, 2, edge);
+            ui_rect(bx, by, 2, b, edge); ui_rect(bx + b - 2, by, 2, b, edge);
+            if (it.flag && *it.flag) {
+                ui_rect(bx + 5, by + 5, b - 10, b - 10, on ? rgba(0, 0, 0) : rgba(255, 255, 255));
+            }
+            right_room = b + 8;
+            break;
+        }
+        case kind::list:
+        case kind::fslider:
+        case kind::islider: {
+            std::string v;
+            if (it.k == kind::list) {
+                if (it.index && !it.options.empty()) v = it.options[static_cast<size_t>(*it.index) % it.options.size()];
+            } else {
+                char b[32];
+                if (it.k == kind::fslider) sprintf_s(b, "%.1f", it.value ? *it.value : 0.0f);
+                else sprintf_s(b, "%d", it.index ? *it.index : 0);
+                v = b;
+            }
+            v = cut(v, 22);
+            // Arrows only on the selected row, as vMenu does.
+            const std::string shown = on ? "\xE2\x86\x90 " + v + " \xE2\x86\x92" : v; // ← v →
+            ui_text(shown, rx, ty, FS, 0, fg, 2);
+            right_room = 12.f * static_cast<float>(chars(shown)) + 10;
+            break;
+        }
+        case kind::button:
+            if (!it.right.empty()) {
+                const std::string r = cut(it.right, 22);
+                ui_text(r, rx, ty, FS, 0, on ? fg : rgba(200, 200, 200), 2);
+                right_room = 12.f * static_cast<float>(chars(r)) + 10;
+            }
+            break;
+        }
+        const size_t room = static_cast<size_t>((std::max)(8.f, (W - 2 * PAD - right_room) / 11.f));
+        ui_text(cut(it.label, room), x0 + PAD, ty, FS, 0, fg, 0);
+        y += ROW;
+    }
+    // More above / below: vMenu's small arrows bar.
+    if (items.size() > static_cast<size_t>(rows)) {
+        ui_rect(x0, y, W, 26, rgba(0, 0, 0, 200));
+        ui_text(std::string(top > 0 ? "\xE2\x96\xB2" : "") + (top + rows < static_cast<int>(items.size()) ? " \xE2\x96\xBC" : ""),
+                x0 + W / 2, y + 4, 18, 0, rgba(255, 255, 255), 1);
+        y += 26;
+    }
+    // Description: a thin black line, then the text on a dark box.
+    if (sel < static_cast<int>(items.size()) && !items[sel].desc.empty()) {
+        y += 4;
+        const auto lines = wrap(items[sel].desc, 46);
+        const int n = (std::min)(static_cast<int>(lines.size()), 5);
+        ui_rect(x0, y, W, 3, rgba(0, 0, 0, 255));
+        ui_rect(x0, y + 3, W, 12 + n * 27.f, rgba(0, 0, 0, 170));
+        for (int i = 0; i < n; ++i)
+            ui_text(lines[i], x0 + PAD, y + 9 + i * 27.f, 20, 0, rgba(255, 255, 255), 0);
+    }
+}
+
 std::string g_last_menu;
 
+void draw_panel(const std::vector<vx::vmenu::item> &items, int page);
+
 void draw(const std::vector<vx::vmenu::item> &items, int page) {
+    if (g_sdk) {
+        // Drawn again every tick (the overlay's marks last one tick); the text panel is put away.
+        if (g_larp && !g_last_menu.empty()) {
+            g_larp->menu_hide();
+            g_last_menu.clear();
+        }
+        draw_vmenu(items, page);
+        return;
+    }
+    draw_panel(items, page);
+}
+
+void draw_panel(const std::vector<vx::vmenu::item> &items, int page) {
     using namespace vx::vmenu;
     std::string out = "H";
     span(out, (columns - 14) / 2, "#ffffff", "VI Menu");
@@ -736,21 +1144,38 @@ void pressed(const vx::vmenu::item &it, const char *how) {
 
 bool g_swallow = false;
 uint32_t g_last_combo = 0;
+// Opened with the keyboard (OpenKey) on a larp with hold_keys: the keyboard drives the menu and only the keyboard is
+// kept from the game, so a controller keeps walking the player around; the pad's buttons do not move the menu then.
+// Opened with the pad's buttons (OpenPadButtons): the pad drives it and the game gets no input, as before.
+bool g_kb_menu = false;
 
 // The add-on's vmenu::frame, with larp in place of ReShade.
 void menu_frame() {
     using namespace vx::vmenu;
     using vx::trainer::g_ch;
     const uint32_t pad = g_larp ? g_larp->pad_buttons() : 0;
-    const bool combo = g_open_pad != 0 && (pad & g_open_pad) == g_open_pad;
+    const bool combo = vx::vmenu::g_pad_menu && g_open_pad != 0 && (pad & g_open_pad) == g_open_pad;
     const bool combo_pressed = combo && !g_last_combo;
     g_last_combo = combo;
     if (g_rt.is_key_pressed(static_cast<uint32_t>(g_open_vk)) || combo_pressed) {
         g.open = !g.open;
-        log("vimenu: menu %s", g.open ? "opened" : "closed");
+        if (g.open)
+            // Controller on: whichever opened it, both drive it. Off: the keyboard alone, the controller keeps playing.
+            g_kb_menu = !vx::vmenu::g_pad_menu && larp_has_hold_keys(g_larp);
+        log("vimenu: menu %s%s", g.open ? "opened" : "closed", g.open && g_kb_menu ? " (keyboard; the controller keeps playing)" : "");
         g.last_pad = pad;
         if (!g.open)
             g_swallow = true;
+    }
+    // An animal you became from the menu attacks with B (the game gives it none), the menu closed.
+    {
+        static uint32_t last_pad = 0;
+        if (!g.open && g_m.experimental && (pad & vx::pad_b) && !(last_pad & vx::pad_b) && vx::vi::self::g_animal_model)
+            vx::vi::self::g_bite.go();
+        // Super jump: the jump button itself (the game never reports the jump; see vi_self.hpp jump_tick).
+        if (!g.open && !g_noclip.on && (((pad & vx::pad_a) && !(last_pad & vx::pad_a)) || g_rt.is_key_pressed(VK_SPACE)))
+            vx::vi::self::jump_pressed();
+        last_pad = pad;
     }
     // Noclip flies while the menu is closed (its keys are the menu's otherwise). With larp's sticks (version 4) the pad
     // flies it too, the left stick, the triggers and A kept from the title meanwhile (the right stick still turns the
@@ -779,7 +1204,7 @@ void menu_frame() {
         int &sel = g.sel[page];
         if (sel >= static_cast<int>(items.size()))
             sel = items.empty() ? 0 : static_cast<int>(items.size()) - 1;
-        switch (read_key(&g_rt, pad)) {
+        switch (read_key(&g_rt, g_kb_menu || !vx::vmenu::g_pad_menu ? 0u : pad)) {
         case K_UP: if (!items.empty()) sel = (sel - 1 + static_cast<int>(items.size())) % static_cast<int>(items.size()); break;
         case K_DOWN: if (!items.empty()) sel = (sel + 1) % static_cast<int>(items.size()); break;
         case K_LEFT: if (!items.empty() && items[sel].enabled) { pressed(items[sel], "left"); change(items[sel], -1); } break;
@@ -804,14 +1229,19 @@ void menu_frame() {
     if (g_swallow) {
         const key_state &k = keys();
         const uint32_t buttons = vx::pad_up | vx::pad_down | vx::pad_left | vx::pad_right | vx::pad_a | vx::pad_b | g_open_pad;
-        bool held = (pad & buttons) != 0 || k.down[g_open_vk];
+        bool held = (!g_kb_menu && (pad & buttons) != 0) || k.down[g_open_vk];
         for (int vk : {VK_UP, VK_DOWN, VK_LEFT, VK_RIGHT, VK_RETURN, VK_BACK, VK_NUMPAD0, VK_NUMPAD2, VK_NUMPAD4, VK_NUMPAD5,
                        VK_NUMPAD6, VK_NUMPAD8})
             held |= k.down[vk];
         g_swallow = held;
     }
-    if (g_larp)
-        g_larp->hold_input(g.open || g_swallow ? 1 : 0);
+    if (g_larp) {
+        const bool holding = g.open || g_swallow;
+        // A keyboard menu keeps only the keyboard from the game; a pad menu keeps everything.
+        g_larp->hold_input(holding && !g_kb_menu ? 1 : 0);
+        if (larp_has_hold_keys(g_larp))
+            g_larp->hold_keys(holding && g_kb_menu ? 1 : 0);
+    }
     // The cheat codes' buttons (trainer_menu.hpp cheat_player) go to larp's pads; said again each frame.
     if (larp_has_pad_press(g_larp) && g_ch.b && g_ch.b->size >= sizeof(vx::tr::block))
         g_larp->pad_press(g_ch.b->pad_press.load(std::memory_order_relaxed));
@@ -841,9 +1271,12 @@ void script_main() {
     load_settings();
     // Every result the pages show on their Status row goes to the log too.
     vx::vi::self::g_note_log = [](const char *s) { log("vimenu: status: %s", s); };
+    // Read-backs after God Mode, Freeze Player, Commit Suicide and super jump ("vimenu: check ...").
+    vx::vi::self::g_diag_log = [](const char *s) { log("%s", s); };
     g_host.create();
     vx::trainer::load_models(&g_rt);
     log("vimenu: open key %d (virtual key), pad buttons 0x%X; settings in %s", g_open_vk, g_open_pad, ini_path().c_str());
+    log("vimenu: drawn %s", g_sdk ? "in vMenu's look (larp's overlay marks)" : "as a text panel (no SDK drawing in this larp)");
     bool told_channel = false, told_player = false, told_error = false;
     for (;;) {
         try {
@@ -870,6 +1303,15 @@ void script_main() {
 void script_entry() { script_main(); }
 
 } // namespace vx_asi
+
+// ScriptHook VI's SDK table, given right after this plugin loads (larp-hle shvi/sdk.rs): kept for its drawing natives.
+// 0 = loaded; the menu's scripts stay registered through ScriptHookVI.dll as before.
+extern "C" __declspec(dllexport) int shvi_plugin_load(const vx_asi::sdk_api *api) {
+    if (api && api->abi_major == 1 && api->size >= sizeof(vx_asi::sdk_api) && api->native_init && api->native_push64 &&
+        api->native_call)
+        vx_asi::g_sdk = api;
+    return 0;
+}
 
 // larp's additions (larp-hle shvi.rs LarpApi), given right after this plugin loads.
 extern "C" __declspec(dllexport) int larp_set_host(const vx_asi::larp_api *api) {

@@ -62,6 +62,10 @@ struct state {
 };
 
 inline state g;
+// The controller opens (OpenPadButtons) and drives the menu too: vimenu.ini Controller=1 (default). Off: only the
+// keyboard opens and drives it, and the controller keeps playing the game while it is open.
+inline bool g_pad_menu = true;
+inline void (*g_save_pad_menu)() = nullptr;
 
 // ---------------------------------------------------------------- VI Menu modules (vi_*.hpp)
 // Each module registers its pages here from a static initialiser, with ids in its own range:
@@ -252,7 +256,7 @@ inline std::vector<item> build(int page) {
             // The modules' main entries, in vMenu's order (vMenu: Player, Vehicles, World, Teleport, Prop Spawner, ...).
             const size_t first = v.size();
             for (auto &m : ext_main()) m(v, p, x);
-            static const char *const order[] = {"Player Related Options", "Vehicle Related Options", "World Related Options",
+            static const char *const order[] = {"Player Related Options", "Emotes", "Vehicle Related Options", "World Related Options",
                                                 "Teleport Options", "Prop Spawner", "Filmmaker", "Display Settings",
                                                 "Misc Settings", "Developer Features", "About"};
             auto rank = [](const item &i) {
@@ -673,14 +677,15 @@ inline key read_key(reshade::api::effect_runtime *rt, uint32_t pad) {
     if (rt->is_key_pressed(VK_RIGHT) || rt->is_key_pressed(VK_NUMPAD6) || (pressed & vx::pad_right)) return K_RIGHT;
     if (rt->is_key_pressed(VK_RETURN) || rt->is_key_pressed(VK_NUMPAD5) || (pressed & vx::pad_a)) return K_SELECT;
     if (rt->is_key_pressed(VK_BACK) || rt->is_key_pressed(VK_NUMPAD0) || (pressed & vx::pad_b)) return K_BACK;
-    // Repeat while an arrow is held (after 400 ms, every 90 ms).
+    // Repeat while an arrow is held: after 250 ms, every 70 ms, every 35 ms once held over a second (as vMenu speeds up).
     struct { int vk; uint32_t bit; key k; } holds[] = {
         {VK_UP, vx::pad_up, K_UP}, {VK_DOWN, vx::pad_down, K_DOWN}, {VK_LEFT, vx::pad_left, K_LEFT}, {VK_RIGHT, vx::pad_right, K_RIGHT}};
     const DWORD now = GetTickCount();
     for (const auto &h : holds) {
         if (rt->is_key_down(h.vk) || (pad & h.bit)) {
             if (g.held_key != h.vk) { g.held_key = h.vk; g.held_since = now; g.last_repeat = now; return K_NONE; }
-            if (now - g.held_since > 400 && now - g.last_repeat > 90) { g.last_repeat = now; return h.k; }
+            const DWORD every = now - g.held_since > 1250 ? 35 : 70;
+            if (now - g.held_since > 250 && now - g.last_repeat >= every) { g.last_repeat = now; return h.k; }
             return K_NONE;
         }
     }

@@ -13,3 +13,6 @@
 #if __has_include("vi_world.hpp")
 #include "vi_world.hpp"
 #endif
+#if __has_include("vi_emotes.hpp")
+#include "vi_emotes.hpp"
+#endif

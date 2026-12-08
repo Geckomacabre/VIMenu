@@ -25,6 +25,7 @@
 #include "vmenu.hpp"
 #include "natives_any.hpp"
 #include "ped_models.inc"
+#include "vi_temper.hpp"
 
 namespace vx::vi::self {
 
@@ -43,9 +44,9 @@ using vx::vmenu::async_off;
 
 enum page : int {
     P_ROOT = 100,
-    P_PLAYER = 110, P_INTOX = 111, P_SCENARIOS = 112, P_POWERS = 113, P_GUARDS = 114,
+    P_PLAYER = 110, P_INTOX = 111, P_SCENARIOS = 112, P_POWERS = 113, P_GUARDS = 114, P_TEMPER = 115,
     P_PEDS = 120, P_PED_CAT = 121, P_STORY = 122, P_PED_GROUPS = 123, P_PED_LIST = 124, P_PED_RECORDS = 125,
-    P_LOOK = 130, P_OUTFITS = 131,
+    P_LOOK = 130, P_OUTFITS = 131, P_CLOTHES = 132, P_CLOTHES_CAT = 133,
     P_SAVED_PEDS = 140, P_SAVED_PED = 141,
     P_WEAPONS = 150, P_WEAPON_CAT = 151, P_WEAPON = 152, P_PARACHUTE = 153,
     P_LOADOUTS = 160, P_LOADOUT = 161,
@@ -80,6 +81,7 @@ inline std::vector<uint64_t> switch_to(const uint64_t ped[2]) { return {g_me.pla
 inline bool is_story_player(uint32_t def);
 // Your own character's ped while you are someone else ("Back To My Character" switches back to it).
 inline uint64_t g_home[2] = {0, 0};
+inline uint64_t g_animal_model = 0; // the animal you became from this menu, 0 while a person
 // Spawns a person with `model` in front of you, then switches you into them (ped_maker below).
 inline void spawn_and_become(uint64_t model, const std::string &name);
 // The persistent character of a definition (native.ysc.cs:35587 with Player_Jason / Player_Lucia).
@@ -143,6 +145,57 @@ struct call_once {
     void cancel() { if (slot >= 0) g_ch.free(slot); slot = -1; }
 };
 
+// ---------------------------------------------------------------- read-backs for the log
+
+// After a toggle, what the game holds, read once and logged in one line ("vimenu: check <what>: ..."): the proof for
+// the next test. _GET_ENTITY_CAN_BE_DAMAGED (b99f876b handler 0x3C09B60) answers 1 while bit 0x10 of the entity's
+// damage flags is clear: the bit SET_ENTITY_CAN_BE_DAMAGED sets (no script calls the read).
+inline void (*g_diag_log)(const char *) = nullptr;
+struct diag_read { const char *label; const nat::native *n; std::vector<uint64_t> args; char fmt; }; // fmt b bool, i int, v vector
+struct diag_job { std::string what; DWORD at; std::vector<diag_read> reads; size_t i; std::string out; DWORD posted; };
+inline std::vector<diag_job> g_diag;
+inline call_once g_diag_call;
+inline void diag_after(const std::string &what, DWORD ms, std::vector<diag_read> reads) {
+    if (g_diag.size() < 16) g_diag.push_back({what, GetTickCount() + ms, std::move(reads), 0, {}, 0});
+}
+inline diag_read rd_damageable(const uint64_t e[2]) { return {"can be damaged", find("_GET_ENTITY_CAN_BE_DAMAGED"), {e[0], e[1]}, 'b'}; }
+inline diag_read rd_health(const uint64_t e[2]) { return {"health", find("GET_ENTITY_HEALTH"), {e[0], e[1]}, 'i'}; }
+inline diag_read rd_max_health(const uint64_t e[2]) { return {"max health", find("GET_ENTITY_MAX_HEALTH"), {e[0], e[1], 0}, 'i'}; }
+inline diag_read rd_dead(const uint64_t e[2]) { return {"dead", find("IS_ENTITY_DEAD"), {e[0], e[1]}, 'b'}; }
+// _IS_ENTITY_FROZEN reads the entity's byte +0x36 bit 1 (0x20842F0); whether a ped's freeze set drives it is unproven.
+inline diag_read rd_frozen(const uint64_t e[2]) { return {"entity frozen flag", find("_IS_ENTITY_FROZEN"), {e[0], e[1]}, 'b'}; }
+inline diag_read rd_in_air(const uint64_t e[2]) { return {"in air", find("IS_ENTITY_IN_AIR"), {e[0], e[1]}, 'b'}; }
+inline diag_read rd_velocity(const uint64_t e[2]) { return {"velocity", find("GET_ENTITY_VELOCITY"), {e[0], e[1], static_cast<uint64_t>(-1)}, 'v'}; }
+inline diag_read rd_thread() { return {"script thread", find("GET_ID_OF_THIS_THREAD"), {}, 'i'}; }
+inline void diag_tick() {
+    if (g_diag.empty()) return;
+    diag_job &j = g_diag.front();
+    const DWORD now = GetTickCount();
+    if (now < j.at) return;
+    auto add = [&j](const std::string &s) { j.out += (j.out.empty() ? "" : ", ") + s; };
+    if (g_diag_call.busy()) {
+        uint64_t r[4];
+        const int s = g_diag_call.poll(r);
+        if (s == 0 && now < j.posted + 3000) return;
+        if (s == 0) g_diag_call.cancel();
+        const diag_read &d = j.reads[j.i];
+        char b[96];
+        if (s <= 0) std::snprintf(b, sizeof(b), "%s ?", d.label);
+        else if (d.fmt == 'b') std::snprintf(b, sizeof(b), "%s %d", d.label, static_cast<int>(r[0] & 0xFF));
+        else if (d.fmt == 'i') std::snprintf(b, sizeof(b), "%s %d", d.label, static_cast<int32_t>(r[0]));
+        else { const vec v = unpack(r); std::snprintf(b, sizeof(b), "%s (%.1f, %.1f, %.1f)", d.label, v.x, v.y, v.z); }
+        add(b);
+        ++j.i;
+    }
+    while (j.i < j.reads.size() && !j.reads[j.i].n) { add(std::string(j.reads[j.i].label) + " n/a"); ++j.i; }
+    if (j.i < j.reads.size()) {
+        if (g_diag_call.post(j.reads[j.i].n, j.reads[j.i].args)) j.posted = now;
+        return;
+    }
+    if (g_diag_log) g_diag_log(("vimenu: check " + j.what + ": " + j.out).c_str());
+    g_diag.erase(g_diag.begin());
+}
+
 inline bool same_ped(const uint64_t a[2], const uint64_t b[2]) { return a[0] == b[0] && a[1] == b[1]; }
 inline bool has(const uint64_t h[2]) { return (h[0] | h[1]) != 0; }
 inline void put_coords(const uint64_t ent[2], vec at) {
@@ -166,7 +219,13 @@ inline vec fwd_of(float heading) {
 //   task = 0xCB938A84ADA7AA53(target ped, req, 0, call site) -> await
 //   _RELEASE_APPEARANCE_REQUEST(req)
 // We cannot await a Task from here: its result is read at task+0x28 (as the spawners do) and a timeout moves on.
+// One piece off, as the game takes a slot off (0x947D998BD81F7AC1.ysc.cs:1348606-1348699): the full look captured,
+// then _0xE046A2B252AF148F(req, slot) empties the slot and _0x445E49C55E96BD9E(req, {0, 0}, ped, 0) as the game follows
+// it, then finalize and apply as any look. The slot is joaat of the garment noun ("hats", "jackets", ...).
+inline constexpr nat::native look_remove_slot = {"_REMOVE_LOOK_SLOT (0xE046A2B252AF148F)", 0xE046A2B252AF148Full, 0x03E8F170u, 2, 1, "scripts: (request, slot) -> bool"};
+inline constexpr nat::native look_settle = {"_0x445E49C55E96BD9E", 0x445E49C55E96BD9Eull, 0x03E84630u, 5, 1, "scripts: (request, key, ped (2), 0)"};
 struct look_job {
+    uint32_t remove_slot = 0; // with mode 2: this slot emptied before the look is applied back
     int mode = 0;            // 0 body (strip), 1 outfit, 2 full look; -1: use `req` as given (dress again)
     uint64_t src[2] = {0, 0}, dst[2] = {0, 0};
     bool keep = false;       // only capture into `req` and keep it (the look to dress again in)
@@ -242,6 +301,10 @@ struct look_runner {
                 step = 0;
                 note(j.what + ": saved");
                 return;
+            }
+            if (j.remove_slot) {
+                g_ch.fire(&look_remove_slot, {req, j.remove_slot});
+                g_ch.fire(&look_settle, {req, 0, j.dst[0], j.dst[1], 0});
             }
             c.post(&app_finalize, {req, 0, call_site});
             step = 3;
@@ -565,7 +628,7 @@ struct nearest_ped {
         const uint64_t p[2] = {g_closest_out[0], g_closest_out[1]};
         if (w == 1) {
             if (!has(g_home)) { g_home[0] = g_me.ped[0]; g_home[1] = g_me.ped[1]; }
-            if (c.post(&change_player_ped, switch_to(p))) { want = 10; note("switching to the nearest person..."); }
+            if (c.post(&change_player_ped, switch_to(p))) { want = 10; g_animal_model = 0; note("switching to the nearest person..."); }
         } else if (w == 2) {
             copy_look(p, 1, "copy outfit of nearest ped");
         } else if (w == 3) {
@@ -584,6 +647,7 @@ inline void return_to_me() {
     put_coords(g_home, at);
     g_ch.fire(&change_player_ped, switch_to(g_home));
     g_home[0] = g_home[1] = 0;
+    g_animal_model = 0;
     note("back to your character");
 }
 
@@ -601,8 +665,8 @@ struct options {
     bool moon = false, force_gun = false;
     int slam_type = 0;
     held h_god, h_ragdoll, h_never, h_never_clear, h_rate, h_oxygen, h_ignore, h_ammo, h_clip;
-    poller p_jump, p_swim, p_shoot, p_aim;
-    bool was_jumping = false, swimming = false, was_shooting = false;
+    poller p_swim, p_shoot, p_aim;
+    bool swimming = false, was_shooting = false;
     uint64_t aim_out[2] = {0, 0};
     // Weapons
     bool unlimited_ammo = false, no_reload = false;
@@ -612,20 +676,82 @@ inline options o;
 
 inline void apply_ragdoll() { g_ch.fire(find("SET_PED_CAN_RAGDOLL"), {g_me.ped[0], g_me.ped[1], o.no_ragdoll ? 0ull : 1ull}); }
 
-// Super jump / beast mode: on the jump's first frame (IS_PED_JUMPING going true) the ped gets an upward and forward speed
-// (SET_ENTITY_VELOCITY(ped, vector)). No super-jump native exists on this build (menubase also does it by hand).
+// Damage protection held through SET_ENTITY_CAN_BE_DAMAGED(ped, 0): God Mode, and a few seconds around a super jump's
+// landing and a ground slam. It is a plain flag (b99f876b 0x3C13310 -> 0x5DAAB20 -> 0x157B6C0(entity, 4, !on): bit 0x10
+// of the entity's damage flags, the bit SET_ENTITY_INVINCIBLE sets on a vehicle or object, the bit SET_ENTITY_HEALTH's
+// kill refuses on (0x3C274A9) and GET_ENTITY_CAN_BE_DAMAGED reads), so its off always undoes its on. SET_ENTITY_INVINCIBLE
+// on a ped is kept per calling script instead (see asi/vimenu_asi.cpp owner_ledger) and stayed on after its off.
+inline DWORD g_protect_until = 0; // protection for a jump or slam, until then (GetTickCount)
+inline bool protected_now() { return o.god || (g_protect_until && GetTickCount() < g_protect_until); }
+
+// Super jump / beast mode: the jump button (pad A or Space, menu closed, on foot) gives the ped an upward and forward
+// speed with SET_ENTITY_VELOCITY(ped, vector) every tick for 300 ms, from when IS_ENTITY_IN_AIR reads true (or 200 ms
+// after the press): one or two kicks (2026-12-07 build: at 120 and 280 ms) barely lifted the ped, likely overwritten by
+// the jump's own movement the next frames (not proven). IS_PED_JUMPING never read true in game (2026-12-07 log). No super-jump native
+// exists on this build (menubase also does it by hand). Damage is off until a few seconds after the landing (a 15 m
+// fall otherwise hurts), and the jump's height is logged ("vimenu: check super jump: ...").
+struct jump_state {
+    DWORD at = 0;       // when the jump button was pressed, 0 = no jump
+    DWORD kick_from = 0; // when the kicks started (0: not yet)
+    int kicks = 0;
+    bool air = false;   // IS_ENTITY_IN_AIR read true since the press
+    bool told = false;  // the speed after the kicks asked for
+    float z0 = 0, apex = 0;
+    poller p_air, p_z;
+    void reset() {
+        for (poller *p : {&p_air, &p_z})
+            if (p->slot >= 0) { g_ch.free(p->slot); p->slot = -1; }
+        *this = {};
+    }
+};
+inline jump_state g_jump;
+inline void jump_pressed() {
+    if (!(o.super_jump || o.beast)) return;
+    if (!g_me.have || g_me.in_vehicle || !g_m.experimental) {
+        if (g_diag_log)
+            g_diag_log(!g_m.experimental ? "vimenu: super jump press ignored: Experimental Features is off"
+                       : g_me.in_vehicle ? "vimenu: super jump press ignored: in a vehicle" : "vimenu: super jump press ignored: no player ped yet");
+        return;
+    }
+    const DWORD now = GetTickCount();
+    if (g_diag_log) g_diag_log("vimenu: super jump pressed");
+    if (g_jump.at && now - g_jump.at < 1500) return; // still going up
+    g_jump.reset();
+    g_jump.at = now;
+    g_jump.z0 = g_jump.apex = g_me.pos.z;
+    g_protect_until = now + (o.beast ? 8000 : 6000);
+}
+inline void jump_kick() {
+    const vec f = fwd_of(g_me.heading);
+    const float up = o.beast ? 24.0f : 16.0f, ahead_v = o.beast ? 10.0f : 6.0f;
+    std::vector<uint64_t> a = g_me.me();
+    pack(a, {f.x * ahead_v, f.y * ahead_v, up});
+    g_ch.fire(find("SET_ENTITY_VELOCITY"), a);
+}
 inline void jump_tick(bool x) {
+    jump_state &j = g_jump;
     const bool on = (o.super_jump || o.beast) && g_me.have && x && !g_me.in_vehicle;
-    if (o.p_jump.step(find("IS_PED_JUMPING"), g_me.me(), 60, on)) {
-        const bool j = (o.p_jump.r[0] & 0xFF) != 0;
-        if (j && !o.was_jumping) {
-            const vec f = fwd_of(g_me.heading);
-            const float up = o.beast ? 22.0f : 14.0f, ahead_v = o.beast ? 10.0f : 5.0f;
-            std::vector<uint64_t> a = g_me.me();
-            pack(a, {f.x * ahead_v, f.y * ahead_v, up});
-            g_ch.fire(find("SET_ENTITY_VELOCITY"), a);
-        }
-        o.was_jumping = j;
+    if (!j.at) return;
+    if (!on) { j.reset(); return; }
+    const DWORD now = GetTickCount(), t = now - j.at;
+    const auto me = g_me.me();
+    if (j.p_air.step(find("IS_ENTITY_IN_AIR"), me, 0, !j.kick_from) && (j.p_air.r[0] & 0xFF)) j.air = true;
+    if (!j.kick_from && (j.air || t >= 200)) j.kick_from = now;
+    if (j.kick_from && now - j.kick_from <= 300) { jump_kick(); ++j.kicks; }
+    if (j.p_z.step(find("GET_ENTITY_COORDS"), {me[0], me[1], 0}, 50, t < 4000)) j.apex = std::max(j.apex, unpack(j.p_z.r).z);
+    if (j.kick_from && now - j.kick_from > 300 && !j.told) {
+        // Once, right after the kicks: the speed the ped kept.
+        diag_after("super jump (right after the kicks)", 0, {rd_velocity(g_me.ped), rd_in_air(g_me.ped)});
+        j.told = true;
+    }
+    if (t >= 4000) {
+        char b[200];
+        std::snprintf(b, sizeof(b), "vimenu: check super jump: %d kicks of %.0f m/s up from %u ms after the press (in the air before them: %s); "
+                      "height %.1f m -> highest %.1f m (+%.1f m)",
+                      j.kicks, o.beast ? 24.0 : 16.0, j.kick_from ? static_cast<unsigned>(j.kick_from - j.at) : 0u,
+                      j.air ? "yes" : "not read", j.z0, j.apex, j.apex - j.z0);
+        if (g_diag_log) g_diag_log(b);
+        j.reset();
     }
 }
 
@@ -663,14 +789,14 @@ inline void force_gun_tick(bool x) {
     }
 }
 
-inline DWORD slam_off_at = 0; // god mode off again after the slam
+// Damage off (the flag, see protected_now) right before the blast and for 1.5 s.
 inline void ground_slam() {
-    g_ch.fire(find("SET_ENTITY_INVINCIBLE"), {g_me.ped[0], g_me.ped[1], 1});
+    g_ch.fire(find("SET_ENTITY_CAN_BE_DAMAGED"), {g_me.ped[0], g_me.ped[1], 0});
     std::vector<uint64_t> a;
     pack(a, {g_me.pos.x, g_me.pos.y, g_me.pos.z - 0.8f});
     for (uint64_t b : {static_cast<uint64_t>(o.slam_type), f32(1.0f), 1ull, 0ull, f32(1.0f)}) a.push_back(b);
     g_ch.fire(find("ADD_EXPLOSION"), a);
-    if (!o.god) slam_off_at = GetTickCount() + 1500;
+    g_protect_until = std::max(g_protect_until, static_cast<DWORD>(GetTickCount() + 1500));
 }
 
 // ---------------------------------------------------------------- animations ("Player Scenarios")
@@ -701,9 +827,13 @@ struct anim_runner {
     DWORD since = 0;
     poller loaded;
     std::string label;
-    void play(const char *d, const char *c, const std::string &l) {
-        dict = joaat(d);
-        clip = joaat(c);
+    bool once = false; // this one plays once whatever Loop says (an animal's attack)
+    void play(const char *d, const char *c, const std::string &l) { play_hash(joaat(d), joaat(c), l); }
+    // By hash: the Emotes pages play dictionaries whose name is not known (only their hash) this way.
+    void play_hash(uint32_t d, uint32_t c, const std::string &l, bool one_shot = false) {
+        once = one_shot;
+        dict = d;
+        clip = c;
         label = l;
         g_ch.fire(find("REQUEST_ANIM_DICT"), {dict});
         step = 1;
@@ -718,7 +848,7 @@ struct anim_runner {
             auto put = [](int off, const void *v, size_t n) { std::memcpy(g_anim_params + off, v, n); };
             const float one = 1.0f, blend = 8.0f;
             const int32_t dur = -1;
-            const uint64_t lp = loop ? 1 : 0;
+            const uint64_t lp = loop && !once ? 1 : 0;
             put(0x08, &dict, 4);
             put(0x0C, &clip, 4);
             put(0x14, &one, 4);
@@ -730,7 +860,7 @@ struct anim_runner {
             put(0x50, &blend, 4);
             g_ch.fire(find("PLAY_ENTITY_SCRIPTED_ANIM"), {g_me.ped[0], g_me.ped[1], reinterpret_cast<uint64_t>(g_anim_params)});
             step = 0;
-            note("playing " + label);
+            if (!once) note("playing " + label);
         }
     }
 };
@@ -889,6 +1019,79 @@ inline void spawn_saved(const saved_ped &sp) {
 
 // A person beside you, as chiev-vi spawns one (trainer.hpp SpawnPed, confirmed in game on this build): the model
 // loaded, then VI_CREATE_PED_ASYNC with model, position and heading, which vimenu.asi hands to larp to run through
+// Animals. The game gives a player who became an animal no attack (its animal weapons are refused as items, and land
+// animals have no melee moves), so the menu makes one: the attack button (B) while you are an animal you became here
+// plays the animal's fight move, when the game has one, and hurts the nearest person within reach
+// (APPLY_DAMAGE_TO_PED(ped, damage, -1, attacker, 1, 0x4C9EF866), as the scripts call it).
+inline uint32_t animal_weapon(uint64_t model) { // nonzero for an animal model (kPedModels groups 4.. are animals)
+    for (const auto &m : kPedModels)
+        if (m.key == model) return m.group >= 4 ? 1u : 0u;
+    return 0;
+}
+inline const char *animal_name_of(uint64_t model) {
+    for (const auto &m : kPedModels)
+        if (m.key == model) return m.model;
+    return "";
+}
+struct animal_move { const char *word, *dict, *clip; };
+inline constexpr animal_move animal_moves[] = {
+    {"bear", "ambient@ai_react@breakouts@creatures@land@mammal@bear@bespoke@bear_fight", "bear1_breakout_pose_a"},
+    {"crm_cat", "ambient@ai_react@breakouts@creatures@land@mammal@cat@bespoke@cats_fighting", "cat_01_breakout_pose_a"},
+    {"deer", "ambient@ai_react@breakouts@creatures@land@mammal@deer@bespoke@deer_bucks_fight", "deer1_breakout_pose_a"},
+    {"dog", "ambient@ai_react@breakouts@creatures@land@mammal@dog@medium@bespoke@dog_growling_at_other_dog", "dog1_breakout_pose_a"},
+};
+inline uint64_t g_bite_out[2] = {0, 0};
+struct animal_attack_state {
+    call_once c;
+    DWORD last = 0;
+    int damage = 250;
+    int attempt = -1; // -1 idle; else which search point is being asked
+    // Search points ahead of you (metres) and their radius: each circle stops short of you (radius < distance), so the
+    // game cannot answer you; a bear is long, so the first is well ahead of its middle.
+    static constexpr float ahead[3] = {3.0f, 2.2f, 4.2f}, radius[3] = {2.5f, 2.0f, 3.0f};
+    void ask() {
+        g_bite_out[0] = g_bite_out[1] = 0;
+        const vec f = fwd_of(g_me.heading);
+        vec at = g_me.pos;
+        at.x += f.x * ahead[attempt];
+        at.y += f.y * ahead[attempt];
+        std::vector<uint64_t> a;
+        pack(a, at);
+        a.push_back(f32(radius[attempt]));
+        for (uint64_t b : {0ull, 1ull, reinterpret_cast<uint64_t>(g_bite_out), 0ull, 1ull, 1ull, 0ull}) a.push_back(b);
+        if (!c.post(find("GET_CLOSEST_PED"), a)) attempt = -1;
+    }
+    void go() {
+        if (!g_animal_model || !g_me.have || c.busy() || attempt >= 0) return;
+        const DWORD now = GetTickCount();
+        if (now - last < 800) return;
+        last = now;
+        const std::string n = animal_name_of(g_animal_model);
+        for (const auto &m : animal_moves)
+            if (n.find(m.word) != std::string::npos) { g_anim.play_hash(joaat(m.dict), joaat(m.clip), "attack", true); break; }
+        attempt = 0;
+        ask();
+    }
+    void tick() {
+        if (attempt < 0 || !c.busy()) return;
+        uint64_t r[4];
+        const int s = c.poll(r);
+        if (s == 0) return;
+        const bool got = s > 0 && (r[0] & 0xFF) && has(g_bite_out) && !same_ped(g_bite_out, g_me.ped);
+        if (!got) {
+            if (++attempt < 3) { ask(); return; }
+            attempt = -1;
+            note("attack: nobody in reach");
+            return;
+        }
+        attempt = -1;
+        g_ch.fire(find("APPLY_DAMAGE_TO_PED"), {g_bite_out[0], g_bite_out[1], static_cast<uint64_t>(damage), static_cast<uint64_t>(-1),
+                                                 g_me.ped[0], g_me.ped[1], 1, 0x4C9EF866u});
+        note("attack: hit");
+    }
+};
+inline animal_attack_state g_bite;
+
 // the game's own ped wrapper (native.func_018247) with the task held. Stands 2 m in front of you, facing you.
 struct ped_maker {
     call_once c;
@@ -977,8 +1180,11 @@ struct ped_maker {
         const int s = c.poll(r);
         if (!s) return;
         if (step == 5) {
-            note(s > 0 && (r[0] & 1) ? "you are " + name + " now (Back To My Character returns)"
-                                     : name + " spawned, but the game refused the switch");
+            const bool ok = s > 0 && (r[0] & 1);
+            const bool animal = ok && animal_weapon(model);
+            if (ok) g_animal_model = animal ? model : 0;
+            note(ok ? "you are " + name + " now" + (animal ? " (attack: B / the Animal Attack row)" : "") + " (Back To My Character returns)"
+                    : name + " spawned, but the game refused the switch");
             step = 0;
             return;
         }
@@ -1064,6 +1270,91 @@ inline constexpr uint32_t game_loadouts[] = { // most used first (0xAFEF2A99: 21
     0xD7708FADu, 0xA0C88F2Du, 0x42602354u,
 };
 
+// SET_PED_MOVE_RATE_OVERRIDE's limit: b99f876b 0x4BE35C0 takes a rate only in [0, 1.15] (the float at 0x616264C) and
+// drops any other, so 1.49 never applied; the game's one script call passes 0x3F933333 = 1.15.
+inline constexpr float max_move_rate = 1.15f;
+
+// Commit Suicide: damage allowed again (the flag God Mode sets), then the kill the scripts use (SET_ENTITY_HEALTH(ped, 0,
+// no killer, 1, 1), 1002 call sites) and _FORCE_PED_DEATH. With 1 in the 6th cell the game refuses a 0 health on a
+// protected ped (0x3C274BB-C2; likely why it did not kill while God Mode stayed on, 2026-12-07); 1.2 s later
+// IS_ENTITY_DEAD is read, and if alive the health is set with 0 there (no protection check) and 0 in the 7th (set, not
+// dealt as damage), and _FORCE_PED_DEATH again. Each step is in the log ("vimenu: check suicide ...").
+struct suicide_job {
+    int step = 0; // 1 kill fired, wait; 2 reading; 3 second kill fired, wait; 4 reading
+    DWORD at = 0;
+    uint64_t ped[2] = {0, 0};
+    call_once c;
+    void go() {
+        if (!g_me.have) return;
+        c.cancel();
+        ped[0] = g_me.ped[0];
+        ped[1] = g_me.ped[1];
+        o.god = false;
+        g_protect_until = 0;
+        g_ch.fire(find("SET_ENTITY_CAN_BE_DAMAGED"), {ped[0], ped[1], 1});
+        g_ch.fire(find("SET_ENTITY_HEALTH"), {ped[0], ped[1], 0, 0, 0, 1, 1});
+        g_ch.fire(find("_FORCE_PED_DEATH"), {ped[0], ped[1], 0, 0, 0});
+        step = 1;
+        at = GetTickCount() + 1200;
+    }
+    void tick() {
+        if (!step) return;
+        const DWORD now = GetTickCount();
+        if ((step == 1 || step == 3) && now >= at) {
+            if (c.post(find("IS_ENTITY_DEAD"), {ped[0], ped[1]})) { ++step; at = now + 3000; }
+            return;
+        }
+        if (step != 2 && step != 4) return;
+        uint64_t r[4];
+        const int s = c.poll(r);
+        if (s == 0 && now < at) return;
+        if (s == 0) c.cancel();
+        const bool dead = s > 0 && (r[0] & 0xFF);
+        if (dead || step == 4) {
+            diag_after(std::string("suicide (") + (step == 2 ? "the scripts' kill" : "the forced kill") + ")", 0,
+                       {rd_dead(ped), rd_health(ped), rd_damageable(ped)});
+            note(dead ? "you died" : "still alive after both kills (see the log)");
+            step = 0;
+            return;
+        }
+        if (g_diag_log) g_diag_log("vimenu: check suicide: IS_ENTITY_DEAD read 0 after the scripts' kill: health set to 0 without the protection check, forced death again");
+        g_ch.fire(find("SET_ENTITY_CAN_BE_DAMAGED"), {ped[0], ped[1], 1});
+        g_ch.fire(find("SET_ENTITY_HEALTH"), {ped[0], ped[1], 0, 0, 0, 0, 0});
+        g_ch.fire(find("_FORCE_PED_DEATH"), {ped[0], ped[1], 0, 0, 0});
+        step = 3;
+        at = now + 1200;
+    }
+};
+inline suicide_job g_suicide;
+inline void suicide_tick() { g_suicide.tick(); }
+
+// Move rate read-back: the top speed on foot (GET_ENTITY_SPEED, polled every 250 ms by the player state) over 10 s
+// windows while a rate is held, and over the 10 s after it goes off, logged ("vimenu: check move rate ...").
+inline void speed_check(float rate, bool p) {
+    static DWORD from = 0;
+    static float top = 0, held_rate = 0;
+    static bool after = false;
+    const DWORD now = GetTickCount();
+    const bool on = rate > 0.0f && p;
+    auto flush = [&] {
+        char b[160];
+        if (held_rate > 0)
+            std::snprintf(b, sizeof(b), "vimenu: check move rate %.2f held: top speed on foot %.1f m/s over %.1f s", held_rate, top, (now - from) / 1000.0);
+        else
+            std::snprintf(b, sizeof(b), "vimenu: check move rate off: top speed on foot %.1f m/s over the %.1f s after", top, (now - from) / 1000.0);
+        if (g_diag_log && top > 0) g_diag_log(b);
+    };
+    if (from && (on ? rate != held_rate : held_rate > 0)) { flush(); from = 0; after = held_rate > 0 && !on; }
+    if (!from && (on || after)) { from = now; top = 0; held_rate = on ? rate : 0.0f; }
+    if (!from) return;
+    if (!g_me.in_vehicle) top = std::max(top, g_me.speed);
+    if (now - from >= 10000) {
+        flush();
+        from = 0;
+        after = false;
+    }
+}
+
 // ---------------------------------------------------------------- per frame
 
 inline void tick() {
@@ -1077,6 +1368,7 @@ inline void tick() {
     g_chain.tick();
     g_nearest_ped.tick();
     g_anim.tick();
+    g_bite.tick();
     g_guards.tick();
     g_scan.tick();
     g_ped_maker.tick();
@@ -1084,11 +1376,25 @@ inline void tick() {
     aim_tick();
     jump_tick(x);
     force_gun_tick(x);
-    if (slam_off_at && GetTickCount() > slam_off_at) {
-        slam_off_at = 0;
-        if (!o.god) g_ch.fire(find("SET_ENTITY_INVINCIBLE"), {me[0], me[1], 0});
+    suicide_tick();
+    diag_tick();
+    if (g_protect_until && GetTickCount() >= g_protect_until) g_protect_until = 0;
+    // God Mode (and a jump's or slam's protection): the damage flag, held (re-set every 500 ms in case a script clears it).
+    const bool prot = protected_now();
+    o.h_god.set(find("SET_ENTITY_CAN_BE_DAMAGED"), prot && p, {me[0], me[1], 0}, 500);
+    // Switching a held option off only stopped repeating it, so the game kept the last value (God Mode stayed on):
+    // when one goes off, set it back once.
+    {
+        static bool was_god = false, was_prot = false, was_ignore = false, was_clip = false, was_ammo = false;
+        if (was_prot && !prot && p) g_ch.fire(find("SET_ENTITY_CAN_BE_DAMAGED"), {me[0], me[1], 1});
+        if (p && was_god != o.god)
+            diag_after(o.god ? "God Mode on" : "God Mode off", 400,
+                       {rd_damageable(g_me.ped), rd_health(g_me.ped), rd_max_health(g_me.ped), rd_thread()});
+        if (was_ignore && !o.ignore && p) g_ch.fire(find("SET_EVERYONE_IGNORE_PLAYER"), {me[0], me[1], 0});
+        if (was_clip && !o.no_reload && p) g_ch.fire(find("_SET_PED_INFINITE_AMMO_CLIP"), {me[0], me[1], 0});
+        if (was_ammo && !o.unlimited_ammo && p) g_ch.fire(derived("SET_PED_INFINITE_AMMO"), {me[0], me[1], 0});
+        if (p) { was_god = o.god; was_prot = prot; was_ignore = o.ignore; was_clip = o.no_reload; was_ammo = o.unlimited_ammo; }
     }
-    o.h_god.set(find("SET_ENTITY_INVINCIBLE"), o.god && p, {me[0], me[1], 1}, 500);
     o.h_never.set(find("SET_MAX_WANTED_LEVEL"), o.never_wanted, {0}, 1000);
     o.h_never_clear.set(find("CLEAR_PLAYER_WANTED_LEVEL"), o.never_wanted && p, me, 1000);
     o.h_oxygen.set(find("SET_PED_MAX_TIME_UNDERWATER"), o.oxygen && p, {me[0], me[1], f32(100000.0f)}, 2000);
@@ -1099,12 +1405,17 @@ inline void tick() {
     const bool any_swim = o.fast_swim || o.custom_swim;
     if (o.p_swim.step(find("IS_PED_SWIMMING"), me, 250, any_swim && p)) o.swimming = (o.p_swim.r[0] & 0xFF) != 0;
     float rate = 0.0f;
-    if (any_swim && o.swimming) rate = o.custom_swim ? o.swim_speed : 1.49f;
-    else if (o.fast_run || o.custom_move) rate = o.custom_move ? o.move_speed : 1.49f;
-    o.h_rate.set(find("SET_PED_MOVE_RATE_OVERRIDE"), rate > 0.0f && p, {me[0], me[1], f32(rate)}, 100);
+    if (any_swim && o.swimming) rate = o.custom_swim ? o.swim_speed : max_move_rate;
+    else if (o.fast_run || o.custom_move) rate = o.custom_move ? o.move_speed : max_move_rate;
+    // The game drops a rate above 1.15 instead of capping it (see max_move_rate): 1.49 did nothing (2026-12-07).
+    rate = std::min(rate, max_move_rate);
+    // Every frame (repeat 1 ms; 0 would mean once): the native sets a flag byte beside the rate (+0x1D20, likely a
+    // per-frame request), and posting it every 100 ms did nothing in game (2026-12-07).
+    o.h_rate.set(find("SET_PED_MOVE_RATE_OVERRIDE"), rate > 0.0f && p, {me[0], me[1], f32(rate)}, 1);
     static bool rate_was_on = false;
     if (rate_was_on && rate <= 0.0f && p) g_ch.fire(find("SET_PED_MOVE_RATE_OVERRIDE"), {me[0], me[1], f32(1.0f)});
     rate_was_on = rate > 0.0f;
+    speed_check(rate, p);
 }
 inline bool reg_tick = vx::vmenu::register_tick([] { tick(); });
 
@@ -1139,19 +1450,23 @@ inline void page_player(std::vector<item> &v, bool p, bool x) {
     v.push_back(check("No Ragdoll", "You do not fall over.", &o.no_ragdoll, [] { apply_ragdoll(); }, p));
     v.push_back(check("Invisible", "Others cannot see you.", &o.invisible,
                       [me] { g_ch.fire(find("SET_ENTITY_VISIBLE"), {me[0], me[1], o.invisible ? 0ull : 1ull}); }, p));
-    v.push_back(check("Freeze Player", "You cannot move.", &o.frozen,
-                      [me] { g_ch.fire(find("FREEZE_ENTITY_POSITION"), {me[0], me[1], o.frozen ? 1ull : 0ull}); }, p));
+    // FREEZE_ENTITY_POSITION on a ped is kept per calling script: the off is run again under the script an on ran under
+    // (asi/vimenu_asi.cpp owner_ledger, its steps in the log), then the flag is read back.
+    v.push_back(check("Freeze Player", "You cannot move.", &o.frozen, [me] {
+        g_ch.fire(find("FREEZE_ENTITY_POSITION"), {me[0], me[1], o.frozen ? 1ull : 0ull});
+        diag_after(o.frozen ? "Freeze Player on" : "Freeze Player off", 400, {rd_frozen(g_me.ped), rd_thread()});
+    }, p));
     v.push_back(check("Everyone Ignore Player", std::string("People and police take no notice of you.") + exp_note, &o.ignore,
                       [me] { if (!o.ignore) g_ch.fire(find("SET_EVERYONE_IGNORE_PLAYER"), {me[0], me[1], 0}); }, p && x));
     v.push_back(header("Movement"));
     v.push_back(check("Super Jump", std::string("Jump much higher and further than you normally could.") + exp_note, &o.super_jump, {}, p && x));
     v.push_back(check("Beast Mode", std::string("Leap even higher and further than super jump.") + exp_note, &o.beast, {}, p && x));
-    v.push_back(check("Fast Run", "Run about one and a half times faster.", &o.fast_run, {}, p));
-    v.push_back(check("Fast Swim", "Swim about one and a half times faster.", &o.fast_swim, {}, p));
+    v.push_back(check("Fast Run", "Run 15% faster (1.15, the highest move rate the game takes).", &o.fast_run, {}, p));
+    v.push_back(check("Fast Swim", "Swim 15% faster (1.15, the highest move rate the game takes).", &o.fast_swim, {}, p));
     v.push_back(check("Custom Move Speed", "Use the move speed below on land.", &o.custom_move, {}, p));
-    v.push_back(fslider("Move Speed", "Your move rate on land (1 = normal).", &o.move_speed, 0.5f, 3.0f, 0.1f));
+    v.push_back(fslider("Move Speed", "Your move rate on land (1 = normal, 1.15 the game's most).", &o.move_speed, 0.5f, max_move_rate, 0.05f));
     v.push_back(check("Custom Swim Speed", "Use the swim speed below in water.", &o.custom_swim, {}, p));
-    v.push_back(fslider("Swim Speed", "Your move rate in water (1 = normal).", &o.swim_speed, 0.5f, 3.0f, 0.1f));
+    v.push_back(fslider("Swim Speed", "Your move rate in water (1 = normal, 1.15 the game's most).", &o.swim_speed, 0.5f, max_move_rate, 0.05f));
     v.push_back(check("Unlimited Oxygen", "Stay under water as long as you like.", &o.oxygen,
                       [me] { if (!o.oxygen) g_ch.fire(find("SET_PED_MAX_TIME_UNDERWATER"), {me[0], me[1], f32(-1.0f)}); }, p));
     v.push_back(header("Wanted Level"));
@@ -1163,9 +1478,11 @@ inline void page_player(std::vector<item> &v, bool p, bool x) {
                          if (o.wanted == 0) g_ch.fire(find("CLEAR_PLAYER_WANTED_LEVEL"), m);
                          else if (g_m.experimental) g_ch.fire(derived("SET_PLAYER_WANTED_LEVEL"), {m[0], m[1], static_cast<uint64_t>(o.wanted)});
                      }));
+    v.push_back(sub("Criminal Profile", "See and change Jason's and Lucia's criminal profile.", P_TEMPER));
     v.push_back(header("Health & Armor"));
     v.push_back(button("Heal Player", "Back to full health.", [] { heal(); }, p));
-    v.push_back(button("Commit Suicide", "You die.", [me] { g_ch.fire(find("_FORCE_PED_DEATH"), {me[0], me[1], 0, 0, 0}); }, p));
+    // God Mode off, damage allowed, the scripts' kill; checked and forced if still alive (suicide_job).
+    v.push_back(button("Commit Suicide", "You die.", [] { g_suicide.go(); }, p));
     v.push_back(header("Appearance"));
     v.push_back(button("Clear Blood", "Removes the blood from you.", [me] { g_ch.fire(find("CLEAR_PED_BLOOD_DAMAGE"), me); }, p));
     v.push_back(button("Clean Player Clothes", "Removes the dirt from your clothes.", [me] { g_ch.fire(find("CLEAR_PED_ENV_DIRT"), me); }, p));
@@ -1183,6 +1500,75 @@ inline void page_player(std::vector<item> &v, bool p, bool x) {
     v.push_back(sub("Bodyguards", "People who follow you and fight for you.", P_GUARDS));
 }
 
+// ---------------------------------------------------------------- criminal profile (vi_temper.hpp)
+
+inline int g_temper_who = 0;    // 0 Jason, 1 Lucia
+inline int g_temper_step = 10;  // Raise / Lower
+inline int g_temper_pick = 0;   // Set Profile
+inline bool g_temper_logged = false;
+inline uint32_t temper_who() { return g_temper_who ? temper::lucia : temper::jason; }
+inline const char *temper_name() { return g_temper_who ? "Lucia" : "Jason"; }
+inline void temper_report(const char *what) {
+    const auto r = temper::read(temper_who());
+    char buf[200];
+    std::snprintf(buf, sizeof(buf), "%s: %s, %s (value %.1f, tier %d, state %d)", temper_name(), what,
+                  temper::describe(r).c_str(), r.value, r.tier, r.state);
+    note(buf);
+}
+inline void temper_set(float v, const char *what) {
+    if (!temper::write_value(temper_who(), v)) { note("criminal profile: not available (load into the world first)"); return; }
+    temper_report(what);
+}
+inline void page_temper(std::vector<item> &v, bool, bool x) {
+    using namespace temper;
+    if (!g_note.empty()) v.push_back(status_row());
+    const auto r = read(temper_who());
+    if (r.ok && !g_temper_logged) {
+        g_temper_logged = true;
+        const auto j = read(jason), l = read(lucia);
+        char buf[240];
+        std::snprintf(buf, sizeof(buf), "criminal profile: base %llx; Jason value %.2f state %d id %08x; Lucia value %.2f state %d id %08x",
+                      static_cast<unsigned long long>(base()), j.value, j.state, j.id, l.value, l.state, l.id);
+        note(buf);
+        note("criminal profile bands: " + bands_text());
+        temper_report("now");
+    }
+    v.push_back(list("Character", "Whose profile this page shows and changes.", &g_temper_who, {"Jason", "Lucia"}));
+    char buf[160];
+    if (r.ok) std::snprintf(buf, sizeof(buf), "Profile: %s (%.1f)", describe(r).c_str(), r.value);
+    else std::snprintf(buf, sizeof(buf), "Profile: %s", describe(r).c_str());
+    v.push_back(button(buf, "The value the game keeps; crimes push it down, good behaviour back up.", {}, false));
+    const auto &bs = bands();
+    std::vector<std::string> names;
+    for (size_t i = 0; i < bs.size(); ++i) names.push_back(band_name(i, bs.size()));
+    if (!names.empty()) {
+        if (g_temper_pick >= static_cast<int>(names.size())) g_temper_pick = 0;
+        v.push_back(list("Set Profile", "Pick a tier, then press Enter: the value goes to the middle of it.", &g_temper_pick, names));
+        v.push_back(button("Apply Set Profile", "Sets the tier picked above.", [] {
+            const auto &b = bands();
+            if (g_temper_pick < static_cast<int>(b.size()))
+                temper_set(inside(b[g_temper_pick]), ("set to " + band_name(g_temper_pick, b.size())).c_str());
+        }, r.ok));
+    }
+    v.push_back(islider("Step", "How much Raise and Lower move the value.", &g_temper_step, 1, 100, 1));
+    v.push_back(button("Raise (Better)", "Moves the profile up, toward Professional.", [] {
+        const auto c = read(temper_who());
+        if (c.ok) temper_set(c.value + static_cast<float>(g_temper_step), "raised");
+    }, r.ok));
+    v.push_back(button("Lower (Worse)", "Moves the profile down, toward Psycho.", [] {
+        const auto c = read(temper_who());
+        if (c.ok) temper_set(c.value - static_cast<float>(g_temper_step), "lowered");
+    }, r.ok));
+    if (r.ok && r.state == state_locked) {
+        v.push_back(button("Undo Irredeemable", std::string("Unlocks the profile (the state the other character has, else 0).") + exp_note, [] {
+            const auto other = read(g_temper_who ? jason : lucia);
+            const int s = other.ok && other.state != state_locked ? other.state : 0;
+            if (!write_state(temper_who(), s)) { note("criminal profile: not available"); return; }
+            temper_report("unlocked");
+        }, x));
+    }
+}
+
 inline void apply_intox() {
     g_ch.fire(find("_SET_PED_DRUNKNESS"), {g_me.ped[0], g_me.ped[1], o.intox ? 1ull : 0ull, f32(o.intox ? o.intox_level : 0.0f)});
 }
@@ -1195,6 +1581,7 @@ inline void page_scenarios(std::vector<item> &v, bool p, bool x) {
     if (!g_note.empty()) v.push_back(status_row());
     v.push_back(check("Loop", "Play the animation again and again.", &g_anim.loop));
     v.push_back(button("Force Stop Scenario", "", [] { stop_scenario(); }, p));
+    v.push_back(sub("Every Animation (Emotes)", "All the game's animations: categories, search, favorites.", 1000));
     v.push_back(button("Play From Clipboard", std::string("Copy \"dictionary clip\" (space separated), then press this.") + exp_note, [] {
         const std::string s = clipboard_text();
         const size_t sp = s.find_last_of(' ');
@@ -1271,6 +1658,12 @@ inline void page_peds(std::vector<item> &v, bool p, bool x) {
     v.push_back(button("Become Nearest Person", std::string("You take over the nearest person (30 m); your character stays there.") + exp_note,
                        [] { g_nearest_ped.start(1); }, p && x));
     v.push_back(button("Back To My Character", "Back into your own character, brought to you.", [] { return_to_me(); }, p && x && has(g_home)));
+    v.push_back(button("Animal Attack", std::string("As an animal you became from this menu: its fight move, and the nearest "
+                       "person in front of you is hurt. B (the attack button) does the same with the menu closed.") + exp_note,
+                       [] {
+                           if (!g_animal_model) { note("become an animal from this menu first"); return; }
+                           g_bite.go();
+                       }, p && x));
     v.push_back(button("Become Ped By Name", std::string("Copy a ped model name (e.g. cs_cal, cs_boobie_ike, player_story000_00), then press this: that person appears in front of you and you become them.") + exp_note,
                        [] { ped_by_name(true); }, p && x && !g_ped_maker.step));
     v.push_back(button("Spawn A Copy Of Me", std::string("A person with your model, 2 m in front of you.") + exp_note,
@@ -1409,6 +1802,7 @@ inline void page_look(std::vector<item> &v, bool p, bool x) {
                        p && x && !g_look.busy()));
     v.push_back(button("Copy Look Of Nearest Ped", std::string("Their whole look (hair and body too).") + look_note, [] { g_nearest_ped.start(4); },
                        p && x && !g_look.busy()));
+    v.push_back(sub("Clothing", "Take off one piece at a time, by category: hats, glasses, jackets, tops, pants, shoes...", P_CLOTHES));
     v.push_back(sub("Outfits", "The model's numbered outfits (outfit_00 ...).", P_OUTFITS));
     v.push_back(header("Jason & Lucia"));
     v.push_back(button("Clear Jason's Saved Hat", std::string("Clears his remembered hat slot: the hat stays on now and is gone the next time the game dresses him.") + exp_note,
@@ -1417,14 +1811,63 @@ inline void page_look(std::vector<item> &v, bool p, bool x) {
                        [] { g_ch.fire(&head_slot_clear, {perschar_lucia, 0}); note("Lucia's saved hat cleared (shows next time she is dressed)"); }, p && x));
 }
 
+// Clothing by category: the game's slots (joaat of the garment noun), each taken off on its own.
+struct cloth_slot { const char *label; uint32_t hash; };
+struct cloth_cat { const char *label; std::vector<cloth_slot> slots; };
+inline const std::vector<cloth_cat> &cloth_cats() {
+    static const std::vector<cloth_cat> c = {
+        {"Hats & Head", {{"Hat", 0x9925C067u}, {"Bandana", 0xB8F8D0AEu}, {"Mask", 0x7505EF42u}, {"Headphones", 0xBCC9A791u}}},
+        {"Eyewear", {{"Glasses", 0x05CB9F45u}, {"Sunglasses", 0xD49A5421u}, {"Goggles", 0x7A4CDFC3u}}},
+        {"Jackets & Coats", {{"Jacket", 0xB82D0DBAu}, {"Coat", 0xE06D30CEu}, {"Hoodie", 0x70D4BE6Au}, {"Sweatshirt", 0x690FFEE0u},
+                             {"Vest", 0x485EE834u}, {"Gilet", 0xAC641C9Au}}},
+        {"Tops", {{"Shirt", 0x1B3E549Cu}, {"T-Shirt", 0xB7174333u}, {"Tank Top", 0x3F50F104u}}},
+        {"Lower", {{"Pants", 0x1D4C528Au}, {"Shorts", 0x917311A8u}, {"Skirt", 0xA0E3AB7Fu}}},
+        {"Shoes", {{"Shoes", 0xD7C6BADDu}}},
+        {"Jewelry & Watches", {{"Necklace", 0x284F1925u}, {"Bracelet", 0xE42FA6F7u}, {"Watch", 0x7FE84E9Eu}}},
+        {"Underwear", {{"Bra", 0xA997270Cu}, {"Underwear", 0x768BC00Au}}},
+    };
+    return c;
+}
+inline int g_cloth_cat = 0;
+inline void take_off(uint32_t slot, const char *what) {
+    if (!has(g_me.ped)) { note("no ped"); return; }
+    look_job j;
+    j.mode = 2;
+    j.src[0] = j.dst[0] = g_me.ped[0];
+    j.src[1] = j.dst[1] = g_me.ped[1];
+    j.remove_slot = slot;
+    j.what = std::string("take off ") + what;
+    g_look.add(j);
+}
+inline void page_clothes(std::vector<item> &v, bool p, bool x) {
+    if (!g_note.empty()) v.push_back(status_row());
+    const auto &cs = cloth_cats();
+    for (int i = 0; i < static_cast<int>(cs.size()); ++i)
+        v.push_back(go(cs[static_cast<size_t>(i)].label, "", P_CLOTHES_CAT, [i] { g_cloth_cat = i; }));
+    v.push_back(button("Dress Again", "Back to the look you had before Undress Me.", [] { dress_again(); }, p && x && !g_look.busy()));
+    (void)p;
+}
+inline void page_clothes_cat(std::vector<item> &v, bool p, bool x) {
+    if (!g_note.empty()) v.push_back(status_row());
+    const auto &cs = cloth_cats();
+    if (g_cloth_cat < 0 || g_cloth_cat >= static_cast<int>(cs.size())) return;
+    for (const auto &sl : cs[static_cast<size_t>(g_cloth_cat)].slots) {
+        const uint32_t h = sl.hash;
+        const char *l = sl.label;
+        v.push_back(button(std::string("Take Off ") + l, std::string("Removes what you wear in this slot (nothing changes if it is empty).") + look_note,
+                           [h, l] { take_off(h, l); }, p && x && !g_look.busy()));
+    }
+}
+
 inline void page_outfits(std::vector<item> &v, bool p, bool x) {
     if (!g_note.empty()) v.push_back(status_row());
     v.push_back(islider("Outfit Number", "outfit_00 is the model's default; not every model has every number.", &g_outfit_n, 0, 60, 1));
-    v.push_back(button("Wear Outfit", std::string("Loads the outfit for your ped and puts it on.") + async_off, [] {
+    v.push_back(button("Wear Outfit", std::string("Loads the outfit number for the character you are and puts it on (through "
+                       "larp's outfit wrapper; a model has only some numbers).") + exp_note, [] {
         char n[32];
         sprintf_s(n, "outfit_%02d", g_outfit_n);
         g_outfit.start(g_me.ped, joaat(n), n);
-    }, false));
+    }, p && x && !g_outfit.step));
     v.push_back(button("Set As Jason's Outfit", std::string("The story character's outfit (_SET_PERSCHAR_OUTFIT).") + exp_note, [] {
         char n[32];
         sprintf_s(n, "outfit_%02d", g_outfit_n);
@@ -1575,6 +2018,7 @@ inline bool reg_pages = [] {
     register_page(P_SCENARIOS, "Player Scenarios", page_scenarios);
     register_page(P_POWERS, "Superpowers", page_powers);
     register_page(P_GUARDS, "Bodyguards", page_guards);
+    register_page(P_TEMPER, "Criminal Profile", page_temper);
     register_page(P_PEDS, "Ped Models", page_peds);
     register_page(P_STORY, "Story Characters", page_story);
     register_page(P_PED_CAT, "Ped Models", page_ped_cat);
@@ -1583,6 +2027,8 @@ inline bool reg_pages = [] {
     register_page(P_PED_RECORDS, "Story Records", page_ped_records);
     register_page(P_LOOK, "Player Appearance", page_look);
     register_page(P_OUTFITS, "Outfits", page_outfits);
+    register_page(P_CLOTHES, "Clothing", page_clothes);
+    register_page(P_CLOTHES_CAT, "Clothing", page_clothes_cat);
     register_page(P_SAVED_PEDS, "Saved Peds", page_saved_peds);
     register_page(P_SAVED_PED, "Saved Ped", page_saved_ped);
     register_page(P_WEAPONS, "Weapon Options", page_weapons);

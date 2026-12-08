@@ -34,9 +34,12 @@ struct larp_api {
     // without it ends the hold; 0, 0 at once).
     void (*pad_axes)(float *out);
     void (*pad_hold)(uint32_t buttons, uint32_t axes);
+    // Version 5 (script_menu::set_keys_held): 1 each tick: the title gets no keyboard while the pads still reach it
+    // (a second without it ends the hold; 0 at once).
+    void (*hold_keys)(int32_t on);
 };
 
-constexpr uint32_t larp_api_version = 4;
+constexpr uint32_t larp_api_version = 5;
 // pad_hold's axes bits.
 constexpr uint32_t larp_hold_left_trigger = 1, larp_hold_right_trigger = 2, larp_hold_left_stick = 4,
                    larp_hold_right_stick = 8;
@@ -50,6 +53,10 @@ inline bool larp_has_script_call(const larp_api *api) {
 // Whether `api` has the version 3 pad_press.
 inline bool larp_has_pad_press(const larp_api *api) {
     return api && api->size >= offsetof(larp_api, pad_press) + sizeof(api->pad_press) && api->pad_press;
+}
+// Whether `api` has the version 5 hold_keys.
+inline bool larp_has_hold_keys(const larp_api *api) {
+    return api && api->size >= offsetof(larp_api, hold_keys) + sizeof(api->hold_keys) && api->hold_keys;
 }
 // Whether `api` has the version 4 pad_axes and pad_hold.
 inline bool larp_has_pad_axes(const larp_api *api) {

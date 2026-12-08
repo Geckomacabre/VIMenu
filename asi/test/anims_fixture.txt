@@ -1,0 +1,6 @@
+// test list for the offline check (made up names)
+ambient@scenarios@lean@bar@front@dance@rock@med@female_a@average@base	base
+ambient@scenarios@lean@bar@front@dance@rock@med@male_a@average@base	base
+ambient@scenarios@lean@bar@front@dance@rock@med@male_a@average@base@var	idle_a	idle_b
+gameplay@gestures@amb@jason@standing	aggro_agg_midfinger_fronthigh_r_001	j_ang_dismiss_fronthigh_r_001
+#1af750ea	base

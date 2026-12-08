@@ -4,3 +4,5 @@ build/
 *.obj
 # Game-derived data kept on your own machine: map places and vehicle look recipes.
 vi_vehicle_data.hpp
+# Police & Emergency data (forces, their styles, police population sets), also made from the game.
+emergency_data.hpp

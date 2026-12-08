@@ -1,0 +1,5 @@
+// VI Menu emote names (tools/gen_emotes.py): category<TAB>name<TAB>dictionary<TAB>clip
+Dancing	Lean On Bar, Dance Rock (Female)	ambient@scenarios@lean@bar@front@dance@rock@med@female_a@average@base	base
+Dancing	Lean On Bar, Dance Rock (Male)	ambient@scenarios@lean@bar@front@dance@rock@med@male_a@average@base	base
+Gestures	Dismiss (Angry, Jason)	gameplay@gestures@amb@jason@standing	j_ang_dismiss_fronthigh_r_001
+Gestures	Middle Finger (Aggressive, Jason)	gameplay@gestures@amb@jason@standing	aggro_agg_midfinger_fronthigh_r_001

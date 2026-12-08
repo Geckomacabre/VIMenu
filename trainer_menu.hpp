@@ -480,11 +480,28 @@ inline bool read16(uint64_t addr, uint64_t out[2]) {
     return true;
 }
 
-// The vehicle request (func_00D151's defaults, then the factory's flags for flags = 0).
-inline std::vector<uint64_t> vehicle_request(uint64_t model, vec at, float heading) {
+// Police cars (and every styled service vehicle) are not models of their own: the game spawns a base model (lowline,
+// montagne, ...) with a population set at request +0x08 and the set's entry at +0x3C. native.ysc.cs func_02EC4D ->
+// func_02CD4A stores them there (state +0x34 -> +0x08, +0x38 -> +0x3C); the only caller (program 0x702B4D88) gets the
+// model and entry from the set with _0x132937CB80C520A3 (func_003664), and shared.ysc.cs:3123447 gets the set from the
+// player's jurisdiction: _0x285428D440A82814(_0xDF23DD34C99FFEF8(ped), 0x970DA494). In the engine the handler looks
+// +0x08 up in the population-set store (FUN_1452afef0(store, 2, hash), the same store the resolver uses) and refuses a
+// model that is not in the set (FUN_144ab8800, error 7). The set key is a 32-bit hash (GET_HASH_KEY = joaat on strings);
+// some single-model sets are named after their model (live trace: ambulance 0x45D56ADA, sovereign107 0x0AAA8B43), others
+// not (carbonrs 0xA871256D, sedna 0xB1242242). The police sets' names are not in the dump; their hashes are (data).
+inline constexpr nat::native pop_set_resolve = {"_0x132937CB80C520A3 (population set -> model, entry)", 0x132937CB80C520A3ull, 0x04A8C4F0u, 3, 0, "native.ysc.cs func_003664"};
+inline constexpr nat::native ped_jurisdiction = {"_0xDF23DD34C99FFEF8 (ped -> jurisdiction)", 0xDF23DD34C99FFEF8ull, 0x03E861F0u, 2, 1, "shared.ysc.cs:3123447"};
+inline constexpr nat::native jurisdiction_set = {"_0x285428D440A82814 (jurisdiction, role -> population set)", 0x285428D440A82814ull, 0x03E84F40u, 2, 1, "shared.ysc.cs:3123447"};
+inline constexpr uint32_t role_police_vehicles = 0x970DA494u; // the role the scripts ask before spawning a police car
+inline constexpr uint32_t set_police_lowline = 0xE7E465F8u;   // trace-proven: the game spawned lowline and montagne with it
+
+// The vehicle request (func_00D151's defaults, then the factory's flags for flags = 0). style: a population set for
+// +0x08 (0: none), entry: its entry for +0x3C (as the set resolver gave it).
+inline std::vector<uint64_t> vehicle_request(uint64_t model, vec at, float heading, uint32_t style = 0, int32_t entry = -1) {
     uint8_t b[96] = {};
     auto put32 = [&](int o, uint32_t v) { std::memcpy(b + o, &v, 4); };
     std::memcpy(b + 0x00, &model, 8);
+    put32(0x08, style);
     put32(0x1C, 0xFFFFFFFFu);
     uint64_t v0 = f32(at.x) | (f32(at.y) << 32), v1 = f32(at.z);
     std::memcpy(b + 0x20, &v0, 8);
@@ -493,7 +510,7 @@ inline std::vector<uint64_t> vehicle_request(uint64_t model, vec at, float headi
     b[0x38] = 0;  // flags & 2
     b[0x39] = 1;  // !(flags & 4)
     b[0x3A] = 1;  // !(flags & 16)
-    put32(0x3C, 0xFFFFFFFFu);
+    put32(0x3C, style ? static_cast<uint32_t>(entry) : 0xFFFFFFFFu);
     b[0x45] = 0;  // flags & 64
     b[0x46] = 1;
     b[0x48] = 1;
@@ -504,8 +521,11 @@ inline std::vector<uint64_t> vehicle_request(uint64_t model, vec at, float headi
 }
 
 struct spawner {
-    int step = 0;        // 0 idle, 1 requested, 2 creating, 3 waiting for the task
+    int step = 0;        // 0 idle, 1 requested, 2 creating, 3 waiting for the task, 4 resolving a population set
     uint64_t model = 0;
+    uint32_t style = 0;  // population set for request +0x08 (start_set)
+    int32_t entry = -1;  // its entry for +0x3C
+    uint64_t got_model = 0, got_entry = 0; // the resolver writes here (the host runs it while the slot is posted)
     bool object = false; // an object (CREATE_OBJECT's async form) instead of a vehicle
     int slot = -1;
     uint64_t task = 0;
@@ -519,10 +539,27 @@ struct spawner {
             return;
         model = m;
         object = as_object;
+        style = 0; // a plain model (start_set puts its set back after calling this)
+        entry = -1;
         g_ch.fire(find("REQUEST_MODEL"), {model, 0});
         step = 1;
         deadline = GetTickCount() + 8000;
         note = "loading the model...";
+    }
+    // A styled vehicle the game's way: the set gives the model and entry, then the model is loaded and made with both.
+    void start_set(uint32_t set) {
+        if (step || !set)
+            return;
+        style = set;
+        entry = -1;
+        object = false;
+        got_model = 0;
+        got_entry = 0xFFFFFFFFull;
+        slot = g_ch.post(&pop_set_resolve, {set, reinterpret_cast<uint64_t>(&got_model), reinterpret_cast<uint64_t>(&got_entry)});
+        if (slot < 0) { note = "busy"; return; }
+        step = 4;
+        deadline = GetTickCount() + 8000;
+        note = "asking the population set for a model...";
     }
     void tick() {
         if (!step)
@@ -543,6 +580,17 @@ struct spawner {
             g_ch.free(slot);
             slot = -1;
             if (st == tr::FAILED) { note = "refused by the host"; step = 0; return; }
+            if (step == 4) {
+                if (!got_model || got_model == ~0ull) { note = "the population set gave no model"; step = 0; return; }
+                entry = static_cast<int32_t>(static_cast<uint32_t>(got_entry));
+                step = 0;
+                const uint32_t keep = style;
+                const int32_t keep_entry = entry;
+                start(got_model);
+                style = keep;
+                entry = keep_entry;
+                return;
+            }
             if (step == 1) {
                 if (static_cast<uint32_t>(r0)) {
                     vec at = g_me.pos;
@@ -561,7 +609,7 @@ struct spawner {
                         return;
                     }
                     slot = g_ch.post(&create_vehicle_async, [&] {
-                        auto a = vehicle_request(model, at, 0.0f);
+                        auto a = vehicle_request(model, at, 0.0f, style, entry);
                         a.push_back(0);
                         a.push_back(2810);
                         return a;
@@ -1366,7 +1414,14 @@ inline void frame() {
     const auto car = g_me.car();
     const bool p = g_me.have, v = g_me.have && g_me.in_vehicle, x = g_m.experimental;
     // Held states (called again every few hundred ms, or each tick for the per-frame density setters).
-    g_m.h_god.set(find("SET_ENTITY_INVINCIBLE"), g_m.god && p, {me[0], me[1], 1}, 500);
+    // God Mode: the damage flag (SET_ENTITY_CAN_BE_DAMAGED(ped, 0)), set back once when it goes off. SET_ENTITY_INVINCIBLE
+    // on a ped is kept per calling script and stayed on after its off (vi_self.hpp protected_now, 2026-12-07).
+    g_m.h_god.set(find("SET_ENTITY_CAN_BE_DAMAGED"), g_m.god && p, {me[0], me[1], 0}, 500);
+    {
+        static bool was_god = false;
+        if (was_god && !g_m.god && p) g_ch.fire(find("SET_ENTITY_CAN_BE_DAMAGED"), {me[0], me[1], 1});
+        if (p) was_god = g_m.god;
+    }
     g_m.h_never.set(find("SET_MAX_WANTED_LEVEL"), g_m.never_wanted, {0}, 1000);
     g_m.h_never_clear.set(find("CLEAR_PLAYER_WANTED_LEVEL"), g_m.never_wanted && p, me, 1000);
     g_m.h_stamina.set(find("_RESTORE_PED_STAMINA"), g_m.stamina && p && x, {me[0], me[1], f32(100.0f)}, 1000);
@@ -1382,11 +1437,11 @@ inline void frame() {
     g_m.h_auto_repair.set(find("SET_VEHICLE_FIXED"), g_m.auto_repair && v, car, 2000);
     g_m.h_stay_on_bike.set(find("SET_PED_CAN_BE_KNOCKED_OFF_VEHICLE"), g_m.stay_on_bike && p && x, {me[0], me[1], 1}, 2000);
     const bool d = g_m.density;
-    g_m.h_peds_a.set(find("_SET_AMBIENT_PED_DENSITY_MULTIPLIER_THIS_FRAME"), d, {f32(g_m.peds)}, 0);
-    g_m.h_peds_s.set(find("SET_SCENARIO_PED_DENSITY_MULTIPLIER_THIS_FRAME"), d, {f32(g_m.peds)}, 0);
-    g_m.h_veh.set(find("SET_VEHICLE_DENSITY_MULTIPLIER_THIS_FRAME"), d, {f32(g_m.vehicles)}, 0);
-    g_m.h_veh_r.set(find("SET_RANDOM_VEHICLE_DENSITY_MULTIPLIER_THIS_FRAME"), d, {f32(g_m.vehicles)}, 0);
-    g_m.h_veh_p.set(find("SET_PARKED_VEHICLE_DENSITY_MULTIPLIER_THIS_FRAME"), d, {f32(g_m.vehicles)}, 0);
+    g_m.h_peds_a.set(find("_SET_AMBIENT_PED_DENSITY_MULTIPLIER_THIS_FRAME"), d, {f32(g_m.peds)}, 1);
+    g_m.h_peds_s.set(find("SET_SCENARIO_PED_DENSITY_MULTIPLIER_THIS_FRAME"), d, {f32(g_m.peds)}, 1);
+    g_m.h_veh.set(find("SET_VEHICLE_DENSITY_MULTIPLIER_THIS_FRAME"), d, {f32(g_m.vehicles)}, 1);
+    g_m.h_veh_r.set(find("SET_RANDOM_VEHICLE_DENSITY_MULTIPLIER_THIS_FRAME"), d, {f32(g_m.vehicles)}, 1);
+    g_m.h_veh_p.set(find("SET_PARKED_VEHICLE_DENSITY_MULTIPLIER_THIS_FRAME"), d, {f32(g_m.vehicles)}, 1);
 }
 
 // ---------------------------------------------------------------- the tab

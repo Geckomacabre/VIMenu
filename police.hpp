@@ -520,8 +520,12 @@ inline void go_on_duty() {
     if (trainer::g_m.experimental) {
         give_loadout();
         if (!W.car_given && !g_me.in_vehicle) {
+            // The duty car as the game makes its police cars: VI has no "police" model, a police car is a base model
+            // made with a police population set (trainer::vehicle_request). This set gave the game's own police
+            // Lowline and Montagne in the live trace (jurisdiction 0x439D2706, name unknown); the set picks which.
+            // Unverified in game: whether this set resolves away from its own jurisdiction.
             W.car_spawn.warp = false;
-            W.car_spawn.start(trainer::model_id("police"));
+            W.car_spawn.start_set(trainer::set_police_lowline);
             W.car_given = true;
         }
     }

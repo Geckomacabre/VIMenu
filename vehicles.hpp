@@ -232,7 +232,6 @@ inline constexpr vehicle_model vehicle_models[] = {
     {"brigade", 0x813B4B530E463889ull, true, "Brigade", "Emergency"},
     {"coastguard", 0x12AD0BECCB5DE87Cull, true, "Coastguard", "Emergency"},
     {"firetruk2", 0x9F174535F0776A5Bull, true, "Firetruk 2", "Emergency"},
-    {"police", 0xB1A8EE377AEDB639ull, false, "Police", "Emergency"},
     {"riot", 0x0BB9FDEFC4BDE3DBull, true, "Riot", "Emergency"},
     {"stockade", 0xBD6121AD56729DC4ull, true, "Stockade", "Emergency"},
     {"apc", 0x3E44C05A19E2EBBDull, true, "Apc", "Military"},
