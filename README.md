@@ -117,5 +117,5 @@ v0.1b adds ideas, re-made in our own code with nothing copied, from:
 - **[VISE](https://github.com/letilav0/VISE)** (MIT, © 2026 letilav0, commit `b1b9fae46d15`):
   - The cash buckets.
   - Native names, hashes and handler RVAs for 1.0.2.1 (`natives_vise.hpp`).
-- Thanks to **joetty** ([Menyoo DX12](https://github.com/joeplenty/menyoo-dx12)).
+- [Menyoo DX12](https://github.com/joeplenty/menyoo-dx12)
 - Licences: `third_party/kerosene/LICENSE`, `third_party/vise/LICENSE`. ReShade 6.8.0 headers (BSD-3-Clause) and Dear ImGui (MIT) are in `third_party/`.
