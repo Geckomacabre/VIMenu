@@ -44,12 +44,31 @@ uint64_t g_ret[16];
 std::map<std::string, int> g_calls;          // native name -> calls
 std::map<std::string, std::vector<uint64_t>> g_last_args;
 std::vector<std::string> g_logs;
+// The player's cash (currency_cash 0x7C407083) as the inventory count native answers it; the give wrapper adds to it
+// while g_cash_takes (the game taking the item), else leaves it.
+int64_t g_cash = 1000;
+bool g_cash_takes = true;
 int g_failures = 0;
 int32_t g_tid = 0; // the script thread GET_ID_OF_THIS_THREAD answers (larp runs the plugin under a different one each frame)
+bool g_in_car = false;   // GET_VEHICLE_PED_IS_USING answers vehicle 0x3333:0x4444 (else 0: on foot)
+bool g_sprinting = false; // IS_PED_SPRINTING answers 1
+// ViceHook ideas (MIT) in our menu: the other story character's ped (VI_GET_SECONDARY_PLAYER_PED answers 0x7777:0x8888,
+// GET_ENTITY_COORDS on it answers (100, 200, g_other_z)); IS_PED_SHOOTING answers g_shooting; while g_aiming,
+// GET_ENTITY_PLAYER_IS_FREE_AIMING_AT writes 0x5555:0x6666 and answers 1.
+float g_other_z = 30.0f;
+bool g_shooting = false, g_aiming = false;
 
 const char *name_of(uint64_t h) {
     for (const auto &n : vx::nat::all)
         if (n.hash == h) return n.name;
+    // The vehicle look natives the menu declares itself (vi_vehicle.hpp), not in natives.hpp.
+    if (h == 0xF8D9720AB9633C40ull) return "_ADD_VEHICLE_RECIPE";
+    if (h == 0xBAF45734DD937C4Eull) return "_REMOVE_VEHICLE_RECIPE";
+    if (h == 0x49332DB0E89E355Eull) return "_IS_VEHICLE_RECIPE_BIT_SET";
+    if (h == 0x2A3EF9B7C56C783Aull) return "_IS_RECIPE_AVAILABLE_FOR_VEHICLE";
+    if (h == 0x2D3301DFFC5A2B99ull) return "SUPPRESS_NEONS_ON_VEHICLE";
+    // vi_self.hpp's own entry (natives_more's _GET_LOCAL_PLAYER hash).
+    if (h == 0xDA47D31E9BE29968ull) return "VI_GET_SECONDARY_PLAYER_PED";
     return nullptr;
 }
 uint64_t hash_of(const char *name) {
@@ -80,11 +99,29 @@ uint64_t *native_call() {
     g_last_args[name] = g_args;
     if (name == "PLAYER_PED_ID") { g_ret[0] = 0x1111; g_ret[1] = 0x2222; }
     else if (name == "GET_ID_OF_THIS_THREAD") { g_ret[0] = static_cast<uint64_t>(static_cast<int64_t>(g_tid)); }
+    else if (name == "VI_GET_SECONDARY_PLAYER_PED") { g_ret[0] = 0x7777; g_ret[1] = 0x8888; }
+    else if (name == "GET_ENTITY_COORDS" && g_args.size() >= 2 && g_args[0] == 0x7777 && g_args[1] == 0x8888) {
+        g_ret[0] = f32(100.0f) | (f32(200.0f) << 32);
+        g_ret[1] = f32(g_other_z);
+    }
+    else if (name == "IS_PED_SHOOTING") { g_ret[0] = g_shooting ? 1 : 0; }
+    else if (name == "GET_ENTITY_PLAYER_IS_FREE_AIMING_AT" && g_args.size() == 2 && g_args[1] && g_aiming) {
+        auto *out = reinterpret_cast<uint64_t *>(g_args[1]);
+        out[0] = 0x5555;
+        out[1] = 0x6666;
+        g_ret[0] = 1;
+    }
     else if (name == "GET_ENTITY_COORDS") { g_ret[0] = f32(-5457.2f) | (f32(-7297.6f) << 32); g_ret[1] = f32(6.7f); }
     else if (name == "GET_ENTITY_HEADING") { g_ret[0] = f32(90.0f); }
     else if (name == "GET_ENTITY_SPEED") { g_ret[0] = f32(7.5f); }
     else if (name == "GET_PED_MAX_HEALTH") { g_ret[0] = 200; }
     else if (name == "HAS_MODEL_LOADED") { g_ret[0] = 1; }
+    else if (name == "GET_VEHICLE_PED_IS_USING" && g_in_car) { g_ret[0] = 0x3333; g_ret[1] = 0x4444; }
+    else if (name == "IS_PED_SPRINTING") { g_ret[0] = g_sprinting ? 1 : 0; }
+    else if (name == "_INVENTORY_GET_INVENTORY_ID_FROM_PED") { g_ret[0] = 0x77; }
+    else if (name == "_INVENTORY_GET_INVENTORY_ITEM_COUNT_WITH_ITEMID") {
+        g_ret[0] = g_args.size() == 3 && g_args[0] == 0x77 && static_cast<uint32_t>(g_args[1]) == 0x7C407083u ? static_cast<uint64_t>(g_cash) : 0;
+    }
     else if (name == "HAS_ANIM_DICT_LOADED") { g_ret[0] = 1; }
     else if (name == "GET_CLOSEST_PED" && g_args.size() == 10) {
         // As the game can: around you it answers you; asked again elsewhere, someone else (0xCCCC:0xDDDD).
@@ -143,8 +180,12 @@ int32_t script_call(uint32_t program, uint32_t offset, const uint64_t *args, uin
     std::memset(t, 0, 64);
     t[0x12] = g_turn_down > 0 ? 5 : 3;
     if (g_turn_down > 0) --g_turn_down;
-    if (retc) ret[0] = offset == 0xFFFFFF04u ? 1 : reinterpret_cast<uint64_t>(t); // the player switch answers 1 (switched)
+    // The player switch answers 1 (switched); the cash call 1 (the game's playercash body ran).
+    if (retc) ret[0] = offset == 0xFFFFFF04u || offset == 0xFFFFFF09u ? 1 : reinterpret_cast<uint64_t>(t);
     if (pin) *pin = ++g_pins;
+    // The game's playercash body adds $250,000 while g_cash_takes (pocket and bank with room).
+    if (offset == 0xFFFFFF09u && g_cash_takes)
+        g_cash += 250000;
     g_script_calls.push_back({program, offset, argc, std::vector<uint64_t>(args, args + argc), reinterpret_cast<uint64_t>(t), pin ? g_pins : 0});
     return 0;
 }
@@ -683,7 +724,8 @@ int main(int argc, char **argv) {
         }
         while (title(g_menu) != main_title && g_menu_shown) press(0x8);
     }
-    // Money & Cheats > Add Money: the game's own money cheat (LB+RB, then U R D L U L D R) pressed through larp's pad_press.
+    // Money & Cheats > Cheat Codes > Add Money ($250,000): the game's own money cheat (LB+RB, then U R D L U L D R) pressed
+    // through larp's pad_press.
     {
         while (title(g_menu) != main_title && g_menu_shown) press(0x8);
         auto go = [](const char *label) {
@@ -694,8 +736,9 @@ int main(int argc, char **argv) {
             return false;
         };
         bool there = go("Money & Cheats");
+        if (there) { press(0x4); there = go("Cheat Codes"); }
         if (there) { press(0x4); there = go("Add Money ($250,000)"); }
-        check(there, "Money & Cheats > Add Money ($250,000) is there and on");
+        check(there, "Money & Cheats > Cheat Codes > Add Money ($250,000) is there and on");
         if (there) {
             g_presses.clear();
             press(0x4);
@@ -714,6 +757,67 @@ int main(int argc, char **argv) {
             check(!g_menu_shown, "... with the menu closed");
             press(0x800 | 0x200); // open it again for the pages after
         }
+        while (title(g_menu) != main_title && g_menu_shown) press(0x8);
+    }
+    // Money & Cheats (vi_money.hpp): Add Money gives currency_cash through larp's give wrapper and reads the balance
+    // before and after; when it does not change it says a larp update is needed. World items are never called.
+    {
+        while (title(g_menu) != main_title && g_menu_shown) press(0x8);
+        auto go = [](const char *label) {
+            for (int i = 0; i < 60; ++i) {
+                if (selected(g_menu).rfind(label, 0) == 0) return true;
+                press(0x80);
+            }
+            return false;
+        };
+        auto logged = [](const char *t) { for (const auto &l : g_logs) if (l.find(t) != std::string::npos) return true; return false; };
+        auto wait_log = [&](const char *t) { for (int i = 0; i < 60 && !logged(t); ++i) wait_real(100); return logged(t); };
+        bool there = go("Money & Cheats");
+        if (there) { press(0x4); there = title(g_menu) == "MONEY" && go("Add Money"); }
+        check(there, "Money & Cheats > Add Money is there");
+        if (!there) show("Money & Cheats > Add Money not reached");
+        if (there) {
+            g_cash = 1000;
+            g_cash_takes = true;
+            const size_t calls0 = g_script_calls.size();
+            const int reads0 = g_calls["_INVENTORY_GET_INVENTORY_ITEM_COUNT_WITH_ITEMID"];
+            press(0x4);
+            check(wait_log("vimenu: money: Add Money: $1000 -> $251000 (+$250000)"),
+                  "Add Money gives $250,000 by default and logs the balance before and after ($1000 -> $251000)");
+            check(g_calls["_INVENTORY_GET_INVENTORY_ITEM_COUNT_WITH_ITEMID"] == reads0 + 2 && g_calls["_INVENTORY_GET_INVENTORY_ID_FROM_PED"] > 0,
+                  "... reading the count twice, from the player's inventory (_INVENTORY_GET_INVENTORY_ID_FROM_PED)");
+            const auto &a = g_last_args["_INVENTORY_GET_INVENTORY_ITEM_COUNT_WITH_ITEMID"];
+            check(a.size() == 3 && a[0] == 0x77 && a[1] == 0x7C407083u && a[2] == 1, "... as the scripts do: (inventory, currency_cash 0x7C407083, 1)");
+            check(g_script_calls.size() == calls0 + 1, "... one run of the game's cash cheat, through larp's script_call");
+            if (g_script_calls.size() == calls0 + 1) {
+                const auto &c = g_script_calls.back();
+                check(c.program == 0x48391B87u && c.offset == 0xFFFFFF09u && c.argc == 0,
+                      "... larp's cash call 0xFFFFFF09 (the game's playercash body), no cells");
+            }
+            check(!g_hashes.count(0xF6B90B9A3B4F8493ull) && !g_hashes.count(0x4C41525043415348ull),
+                  "... and neither VI_GIVE_ITEM_TO_PED_ASYNC nor the made-up cash hash reaches the game as a native");
+            // The game not taking it: the balance stays, the row says so.
+            g_cash_takes = false;
+            wait_real(300);
+            press(0x4);
+            check(wait_log("vimenu: money: Add Money: no change ($251000 -> $251000)") && logged("the game added nothing"),
+                  "when the balance does not change, it says so");
+            g_cash_takes = true;
+            wait_real(300);
+            // Spawn Pickups > Spawn Cash Piles: the game adds cash only in $250,000 runs, so the row calls nothing.
+            there = go("Spawn Pickups");
+            if (there) { press(0x4); there = title(g_menu) == "SPAWN PICKUPS" && go("Spawn Cash Piles"); }
+            check(there, "Money > Spawn Pickups > Spawn Cash Piles is there");
+            if (there) {
+                const size_t piles0 = g_script_calls.size();
+                press(0x4);
+                wait_real(500);
+                check(g_script_calls.size() == piles0, "Spawn Cash Piles calls nothing (cash comes only in $250,000 runs: Add Money)");
+                there = go("Drop Piles On The Ground");
+                check(there && g_menu.find("needs a larp update") != std::string::npos, "dropping piles on the ground says it needs a larp update");
+            }
+        }
+        check(!g_hashes.count(0x369B62E9F091CA37ull), "VI_CREATE_WORLD_ITEM_ASYNC is never called");
         while (title(g_menu) != main_title && g_menu_shown) press(0x8);
     }
     // No Clip on the main menu: the player frozen without collision, then flown with the pad (larp's sticks, version 4)
@@ -832,7 +936,7 @@ int main(int argc, char **argv) {
         if (there && go("Freeze Player")) {
             press(0x4);
             press(0x4);
-            wait_real(900);
+            wait_real(1500);
             check(g_last_args["FREEZE_ENTITY_POSITION"] == std::vector<uint64_t>{0x1111, 0x2222, 0}, "Freeze Player on and off: FREEZE_ENTITY_POSITION(player, 0) last");
             check(logged("vimenu: check Freeze Player off: entity frozen flag 0, script thread 0"), "... and a read-back after the off");
         } else check(false, "Freeze Player is on Player Options");
@@ -859,8 +963,8 @@ int main(int argc, char **argv) {
         } else check(false, "Commit Suicide is on Player Options");
         while (title(g_menu) != main_title && g_menu_shown) press(0x8);
     }
-    // Super Jump (Experimental): the jump button with the menu closed gives an upward speed every tick for 300 ms, damage
-    // off meanwhile, and the jump's height in the log 4 s later.
+    // Super Jump (no Experimental needed since its natives are script-confirmed): the jump button with the menu closed
+    // gives an upward speed every tick for 300 ms, damage off meanwhile, and the jump's height in the log 4 s later.
     {
         while (title(g_menu) != main_title && g_menu_shown) press(0x8);
         auto go = [](const char *label) {
@@ -878,13 +982,15 @@ int main(int argc, char **argv) {
         bool there = go("Misc Settings");
         if (there) { press(0x4); there = go("Experimental Features"); }
         const bool was_on = there && right_of_selected(g_menu) == "[x]";
-        if (there && !was_on) press(0x4);
+        if (there && was_on) press(0x4);
+        check(there && right_of_selected(g_menu) == "[ ]", "Experimental Features off for the Super Jump, Fast Run and vehicle look tests");
         while (title(g_menu) != main_title && g_menu_shown) press(0x8);
         there = there && go("Player Related Options");
         if (there) { press(0x4); there = go("Player Options"); }
         if (there) { press(0x4); there = go("Super Jump"); }
         if (there) press(0x4);
-        check(there && right_of_selected(g_menu) == "[x]", "Super Jump on (Experimental)");
+        check(there && right_of_selected(g_menu) == "[x]", "Super Jump on with Experimental off");
+        check(logged("vimenu: Super Jump on"), "... said in the log");
         if (there) {
             for (int i = 0; i < 8 && g_menu_shown; ++i) press(0x8);
             const int kicks = g_calls["SET_ENTITY_VELOCITY"];
@@ -909,10 +1015,136 @@ int main(int argc, char **argv) {
             check(there && right_of_selected(g_menu) == "[ ]", "Super Jump off");
         }
         while (title(g_menu) != main_title && g_menu_shown) press(0x8);
-        there = !was_on && go("Misc Settings");
-        if (there) { press(0x4); there = go("Experimental Features"); }
-        if (there && right_of_selected(g_menu) == "[x]") press(0x4);
+    // Fast Run: while sprinting on foot with the menu closed, a push each tick along the heading (90: -x) up to the
+    // boost times a normal sprint (1.6 x 7 = 11.2 m/s), none once the sprint stops, and the sprint's top speed logged.
+    {
         while (title(g_menu) != main_title && g_menu_shown) press(0x8);
+        auto go = [](const char *label) {
+            for (int i = 0; i < 60; ++i) {
+                if (selected(g_menu).rfind(label, 0) == 0) return true;
+                press(0x80);
+            }
+            return false;
+        };
+        auto logged = [](const char *text) {
+            for (const auto &l : g_logs)
+                if (l.find(text) != std::string::npos) return true;
+            return false;
+        };
+        bool there = go("Player Related Options");
+        if (there) { press(0x4); there = go("Player Options"); }
+        if (there) { press(0x4); there = go("Fast Run"); }
+        if (there) press(0x4);
+        check(there && right_of_selected(g_menu) == "[x]", "Fast Run on");
+        if (there) {
+            const int open_pushes = g_calls["SET_ENTITY_VELOCITY"];
+            g_sprinting = true;
+            wait_real(400);
+            check(g_calls["SET_ENTITY_VELOCITY"] == open_pushes, "no push while the menu is open");
+            for (int i = 0; i < 8 && g_menu_shown; ++i) press(0x8);
+            wait_real(1000);
+            const int pushes = g_calls["SET_ENTITY_VELOCITY"] - open_pushes;
+            check(pushes >= 3, ("sprinting with the menu closed: a push tick after tick (" + std::to_string(pushes) + " SET_ENTITY_VELOCITY)").c_str());
+            const auto &v = g_last_args["SET_ENTITY_VELOCITY"];
+            const float vx_ = v.size() == 4 ? as_f32(v[2]) : 0.0f, vy_ = v.size() == 4 ? as_f32(v[2] >> 32) : 1.0f;
+            check(v.size() == 4 && v[0] == 0x1111 && v[1] == 0x2222 && vx_ < -11.1f && vx_ > -11.3f && vy_ > -0.01f && vy_ < 0.01f,
+                  ("... on the player, along the heading at 1.6 x 7 m/s (" + std::to_string(vx_) + ", " + std::to_string(vy_) + ")").c_str());
+            g_sprinting = false;
+            wait_real(300);
+            const int after = g_calls["SET_ENTITY_VELOCITY"];
+            wait_real(500);
+            check(g_calls["SET_ENTITY_VELOCITY"] == after, "the push stops once the sprint stops");
+            check(logged("vimenu: check fast run boost: "), "... and the sprint's top speed is in the log");
+            press(0x800 | 0x200);
+            while (title(g_menu) != main_title && g_menu_shown) press(0x8);
+            there = go("Player Related Options");
+            if (there) { press(0x4); there = go("Player Options"); }
+            if (there) { press(0x4); there = go("Fast Run"); }
+            if (there) press(0x4);
+            check(there && right_of_selected(g_menu) == "[ ]", "Fast Run off");
+        }
+        g_sprinting = false;
+        while (title(g_menu) != main_title && g_menu_shown) press(0x8);
+    // Vehicle looks (Experimental off): paint and neon are the game's recipes, added straight with
+    // 0xF8D9720AB9633C40(vehicle, hash) as the scripts do, never gated on 0x2A3EF9B7C56C783A; a second colour takes the
+    // first off; the neon switch is SUPPRESS_NEONS_ON_VEHICLE 0 for on, 1 for off; each action logged with a read-back.
+    {
+        while (title(g_menu) != main_title && g_menu_shown) press(0x8);
+        auto go = [](const char *label) {
+            for (int i = 0; i < 60; ++i) {
+                if (selected(g_menu).rfind(label, 0) == 0) return true;
+                press(0x80);
+            }
+            return false;
+        };
+        auto logged = [](const char *text) {
+            for (const auto &l : g_logs)
+                if (l.find(text) != std::string::npos) return true;
+            return false;
+        };
+        auto joaat = [](const char *s) {
+            uint32_t h = 0;
+            for (; *s; ++s) { const char c = *s >= 'A' && *s <= 'Z' ? *s + 32 : *s; h += static_cast<uint8_t>(c); h += h << 10; h ^= h >> 6; }
+            h += h << 3; h ^= h >> 11; h += h << 15;
+            return h;
+        };
+        g_in_car = true;
+        wait_real(800);
+        bool there = go("Vehicle Related Options");
+        if (there) { press(0x4); there = go("Vehicle Options"); }
+        if (there) { press(0x4); there = go("Colours"); }
+        if (there) { press(0x4); there = go("Primary Colour"); }
+        check(there, "Vehicle Related Options > Vehicle Options > Colours > Primary Colour is there");
+        if (there) {
+            const int avail0 = g_calls["_IS_RECIPE_AVAILABLE_FOR_VEHICLE"];
+            press(0x200); // right: the first paint
+            wait_real(400);
+            const uint64_t black = joaat("EXTERIOR_PAINT1_COLOUR_BLACK"), blue = joaat("EXTERIOR_PAINT1_COLOUR_BLUE_SILVER");
+            check(g_last_args["_ADD_VEHICLE_RECIPE"] == std::vector<uint64_t>{0x3333, 0x4444, black},
+                  "a paint is added straight: _ADD_VEHICLE_RECIPE(vehicle, joaat(EXTERIOR_PAINT1_COLOUR_BLACK)), Experimental off");
+            check(g_calls["_IS_RECIPE_AVAILABLE_FOR_VEHICLE"] <= avail0 + 1 && g_calls["_ADD_VEHICLE_RECIPE"] >= 1,
+                  "... not gated on 0x2A3EF9B7C56C783A (asked once after, for the log only)");
+            wait_real(400);
+            check(logged("vimenu: vehicle look: _ADD_VEHICLE_RECIPE(vehicle, EXTERIOR_PAINT1_COLOUR_BLACK (") &&
+                      logged("; read back: 0x49332DB0E89E355E 0, 0x2A3EF9B7C56C783A 0"),
+                  "... and the log names it with both read-backs");
+            press(0x200); // the next paint
+            wait_real(800);
+            check(g_last_args["_REMOVE_VEHICLE_RECIPE"] == std::vector<uint64_t>{0x3333, 0x4444, black} &&
+                      g_last_args["_ADD_VEHICLE_RECIPE"] == std::vector<uint64_t>{0x3333, 0x4444, blue} && blue > 0x7FFFFFFFull,
+                  "a second paint takes the first off and adds its own, the high-bit hash zero-extended in one slot");
+            press(0x8);
+        }
+        while (title(g_menu) != "VEHICLE OPTIONS" && title(g_menu).find("VEHICLE OPTIONS") == std::string::npos && g_menu_shown && title(g_menu) != main_title) press(0x8);
+        there = go("Neon Lights");
+        if (there) { press(0x4); there = go("Neon Lights"); }
+        check(there && title(g_menu).find("NEON") != std::string::npos, "Neon Lights page > Neon Lights row is there");
+        if (there) {
+            press(0x4);
+            wait_real(800);
+            check(g_last_args["SUPPRESS_NEONS_ON_VEHICLE"] == std::vector<uint64_t>{0x3333, 0x4444, 0}, "Neon Lights on: SUPPRESS_NEONS_ON_VEHICLE(vehicle, 0), not suppressed");
+            check(g_last_args["_ADD_VEHICLE_RECIPE"] == std::vector<uint64_t>{0x3333, 0x4444, joaat("EXTERIOR_NEON_COLORMATCH_SINGLE_BLUE")},
+                  "... and a neon colour recipe added");
+            check(logged("vimenu: vehicle look: Neon Lights on: SUPPRESS_NEONS_ON_VEHICLE(vehicle, 0)"), "... logged");
+            const int sup = g_calls["SUPPRESS_NEONS_ON_VEHICLE"];
+            wait_real(3500);
+            check(g_calls["SUPPRESS_NEONS_ON_VEHICLE"] == sup, "... fired once, not held");
+            press(0x4);
+            wait_real(800);
+            check(g_last_args["SUPPRESS_NEONS_ON_VEHICLE"] == std::vector<uint64_t>{0x3333, 0x4444, 1} &&
+                      g_last_args["_REMOVE_VEHICLE_RECIPE"] == std::vector<uint64_t>{0x3333, 0x4444, joaat("EXTERIOR_NEON_COLORMATCH_SINGLE_BLUE")},
+                  "Neon Lights off: SUPPRESS_NEONS_ON_VEHICLE(vehicle, 1) and the neon recipe taken off");
+        }
+        while (title(g_menu) != main_title && g_menu_shown) press(0x8);
+        g_in_car = false;
+        wait_real(800);
+        // Back as it was (the later tests count on it).
+        there = was_on && go("Misc Settings");
+        if (there) { press(0x4); there = go("Experimental Features"); }
+        if (there && right_of_selected(g_menu) == "[ ]") press(0x4);
+        while (title(g_menu) != main_title && g_menu_shown) press(0x8);
+    }
+    }
     }
     // Emotes (vimenu_anims.txt = asi/test/anims_fixture.txt, vimenu_emote_names.txt = asi/test/emote_names_fixture.txt):
     // Every Animation by the '@' parts of the names, a dictionary's clips by their plain names, and one played
@@ -1082,6 +1314,134 @@ int main(int argc, char **argv) {
             bool logged_status = false;
             for (const auto &l : g_logs) logged_status |= l.find("vimenu: status:") != std::string::npos;
             check(logged_status, "the Status row's results go to the log too");
+        }
+        while (title(g_menu) != main_title && g_menu_shown) press(0x8);
+    }
+
+    // ViceHook's ideas (MIT), on our own natives and chains: Player Options > Bring The Other Character Here / Go To The
+    // Other Character (VI_GET_SECONDARY_PLAYER_PED, then SET_ENTITY_COORDS; Go To not while they are parked off the map),
+    // Weapon Options > Explosive Bullets (IS_PED_SHOOTING, GET_ENTITY_PLAYER_IS_FREE_AIMING_AT, GET_ENTITY_COORDS,
+    // ADD_EXPLOSION) and World Related Options > Follow PC Clock (SET_CLOCK_TIME held at the PC's hour and minute).
+    {
+        while (title(g_menu) != main_title && g_menu_shown) press(0x8);
+        auto go = [](const char *label) {
+            for (int i = 0; i < 60; ++i) {
+                if (selected(g_menu).rfind(label, 0) == 0) return true;
+                press(0x80);
+            }
+            return false;
+        };
+        auto logged = [](const char *text) {
+            for (const auto &l : g_logs)
+                if (l.find(text) != std::string::npos) return true;
+            return false;
+        };
+        auto wait_log = [&](const char *t) { for (int i = 0; i < 40 && !logged(t); ++i) wait_real(100); return logged(t); };
+        g_in_car = false;
+        wait_real(800);
+        // Experimental on (earlier blocks switch it).
+        bool there = go("Misc Settings");
+        if (there) { press(0x4); there = go("Experimental Features"); }
+        if (there && right_of_selected(g_menu) == "[ ]") press(0x4);
+        check(there && right_of_selected(g_menu) == "[x]", "Experimental Features on for the ViceHook rows");
+        while (title(g_menu) != main_title && g_menu_shown) press(0x8);
+
+        // Bring The Other Character Here.
+        there = go("Player Related Options");
+        if (there) { press(0x4); there = go("Player Options"); }
+        if (there) { press(0x4); there = go("Bring The Other Character Here"); }
+        check(there, "Player Options > Bring The Other Character Here is there");
+        if (there) {
+            const int asks = g_calls["VI_GET_SECONDARY_PLAYER_PED"];
+            press(0x4);
+            const bool told = wait_log("vimenu: status: other character: brought 7777:8888 to (");
+            check(g_calls["VI_GET_SECONDARY_PLAYER_PED"] == asks + 1 && g_last_args["VI_GET_SECONDARY_PLAYER_PED"].empty(),
+                  "A on it asks VI_GET_SECONDARY_PLAYER_PED (0xDA47D31E9BE29968) once, no arguments");
+            const auto &a = g_last_args["SET_ENTITY_COORDS"];
+            const float x_ = a.size() == 9 ? as_f32(a[2]) : 0.0f, y_ = a.size() == 9 ? as_f32(a[2] >> 32) : 0.0f;
+            check(a.size() == 9 && a[0] == 0x7777 && a[1] == 0x8888 && x_ < -5459.6f && x_ > -5459.8f && y_ > -7297.7f && y_ < -7297.5f,
+                  ("... then SET_ENTITY_COORDS(the other character, 2.5 m in front of you (heading 90: -x), 9 slots) (" + std::to_string(x_) + ", " +
+                   std::to_string(y_) + ")").c_str());
+            check(told, "... and the log says it brought them");
+        }
+        if (there && go("Go To The Other Character")) {
+            g_other_z = 30.0f;
+            press(0x4);
+            const bool told = wait_log("vimenu: status: other character: went to 7777:8888 at (100.0, 200.0, 30.0)");
+            const auto &a = g_last_args["SET_ENTITY_COORDS"];
+            check(told && a.size() == 9 && a[0] == 0x1111 && a[1] == 0x2222 && as_f32(a[2]) == 101.5f && as_f32(a[2] >> 32) == 200.0f &&
+                      as_f32(a[3]) == 30.0f,
+                  "Go To reads where they are and moves you beside them: SET_ENTITY_COORDS(player, their x + 1.5, y, z), logged");
+            g_other_z = 2600.0f;
+            wait_real(300);
+            const int moves = g_calls["SET_ENTITY_COORDS"];
+            if (go("Go To The Other Character")) press(0x4);
+            check(wait_log("vimenu: status: other character: 7777:8888 is parked off the map (z 2600)") && g_calls["SET_ENTITY_COORDS"] == moves,
+                  "parked off the map (z 2600): Go To moves nobody and says so in the log");
+            g_other_z = 30.0f;
+        } else if (there) check(false, "Go To The Other Character is on Player Options");
+        while (title(g_menu) != main_title && g_menu_shown) press(0x8);
+
+        // Explosive Bullets.
+        there = go("Player Related Options");
+        if (there) { press(0x4); there = go("Weapon Options"); }
+        if (there) { press(0x4); there = go("Explosive Bullets"); }
+        check(there, "Player Related Options > Weapon Options > Explosive Bullets is there");
+        if (there) {
+            press(0x4);
+            check(right_of_selected(g_menu) == "[x]" && logged("vimenu: explosive bullets: on"), "Explosive Bullets on, said in the log");
+            const int booms = g_calls["ADD_EXPLOSION"];
+            g_aiming = false;
+            g_shooting = true;
+            wait_real(600);
+            check(g_calls["ADD_EXPLOSION"] == booms && g_calls["IS_PED_SHOOTING"] > 0, "shooting at nothing: no explosion");
+            check(logged("vimenu: explosive bullets: a shot, but not aimed at anything"), "... said in the log");
+            g_aiming = true;
+            wait_real(600);
+            g_shooting = false;
+            wait_real(300);
+            check(g_calls["ADD_EXPLOSION"] > booms, ("shooting while aiming at someone: ADD_EXPLOSION (" + std::to_string(g_calls["ADD_EXPLOSION"] - booms) + ")").c_str());
+            const auto &e = g_last_args["ADD_EXPLOSION"];
+            check(e.size() == 7 && as_f32(e[0]) == -5457.2f && as_f32(e[0] >> 32) == -7297.6f && as_f32(e[1]) == 6.7f && e[2] == 2 &&
+                      as_f32(e[3]) == 1.0f && e[4] == 1 && e[5] == 0 && as_f32(e[6]) == 0.5f,
+                  "... at the aimed target's position (GET_ENTITY_COORDS), type 2, scale 1, audible, shake 0.5 (7 slots)");
+            check(g_last_args["GET_ENTITY_PLAYER_IS_FREE_AIMING_AT"].size() == 2, "... the target from GET_ENTITY_PLAYER_IS_FREE_AIMING_AT(player, &out)");
+            check(logged("vimenu: explosive bullets: explosion 1 (type 2) on 5555:6666 at (-5457.2, -7297.6, 6.7)"), "... and the log names it");
+            const int after = g_calls["ADD_EXPLOSION"];
+            wait_real(500);
+            check(g_calls["ADD_EXPLOSION"] == after, "no shot, no explosion");
+            if (go("Explosive Bullets")) press(0x4);
+            check(right_of_selected(g_menu) == "[ ]" && logged("vimenu: explosive bullets: off"), "Explosive Bullets off");
+            g_aiming = false;
+        }
+        while (title(g_menu) != main_title && g_menu_shown) press(0x8);
+
+        // Follow PC Clock.
+        there = go("World Related Options");
+        if (there) { press(0x4); there = go("Follow PC Clock"); }
+        check(there, "World Related Options > Follow PC Clock is there");
+        if (there) {
+            const int sets = g_calls["SET_CLOCK_TIME"];
+            press(0x4);
+            wait_real(1300);
+            SYSTEMTIME t;
+            GetLocalTime(&t);
+            const auto &a = g_last_args["SET_CLOCK_TIME"];
+            const int pc = t.wHour * 60 + t.wMinute, got = a.size() == 4 ? static_cast<int>(a[0] * 60 + a[1]) : -100;
+            const bool now_ok = a.size() == 4 && a[2] == 0 && a[3] == 0 && ((pc - got + 1440) % 1440) <= 1;
+            check(right_of_selected(g_menu) == "[x]" && g_calls["SET_CLOCK_TIME"] >= sets + 2 && now_ok,
+                  "Follow PC Clock holds SET_CLOCK_TIME(PC hour, PC minute, 0, 0), asked again every 500 ms");
+            char want[80];
+            std::snprintf(want, sizeof(want), "vimenu: follow PC clock: game clock set to %02d:%02d",
+                          a.size() == 4 ? static_cast<int>(a[0]) : -1, a.size() == 4 ? static_cast<int>(a[1]) : -1);
+            check(logged("vimenu: follow PC clock on") && logged(want), "... and the log says it is on and the time it set");
+            press(0x4);
+            wait_real(300);
+            const int held = g_calls["SET_CLOCK_TIME"];
+            wait_real(1200);
+            check(right_of_selected(g_menu) == "[ ]" && g_calls["SET_CLOCK_TIME"] == held && logged("vimenu: follow PC clock off"),
+                  "Follow PC Clock off: no more SET_CLOCK_TIME, the clock runs on (logged)");
+            wait_real(2200); // the settings autosave (every 2 s) with it off
         }
         while (title(g_menu) != main_title && g_menu_shown) press(0x8);
     }

@@ -86,6 +86,13 @@ inline uint64_t g_animal_model = 0; // the animal you became from this menu, 0 w
 inline void spawn_and_become(uint64_t model, const std::string &name);
 // The persistent character of a definition (native.ysc.cs:35587 with Player_Jason / Player_Lucia).
 inline constexpr nat::native get_perschar = {"_GET_PERSISTENT_CHARACTER (0xCFF4391AEED220A9)", 0xCFF4391AEED220A9ull, 0x04BD3B00u, 1, 2, "scripts: (definition) -> perschar"};
+// The other story character's ped (idea from ViceHook, MIT): natives_more.hpp has this hash and handler as
+// "_GET_LOCAL_PLAYER" (derived, 0 in, 2 out); ViceHook and modpapi/scripthook-vi's trainer (docs/TRAINER.md, runs 23-24, a plugin) call it
+// VI_GET_SECONDARY_PLAYER_PED: the story character you are not playing, a ped that always exists, parked off the map
+// when not in the scene. Same counts here; not run by us yet, so Experimental. An answer equal to your own ped (our
+// name's reading, "local player") is taken as no other character.
+inline constexpr nat::native secondary_player_ped = {"VI_GET_SECONDARY_PLAYER_PED (_GET_LOCAL_PLAYER)", 0xDA47D31E9BE29968ull, 0x04500980u, 0, 2,
+                                                     "natives_more + modpapi trainer runs 23-24: () -> ped (2)"};
 // A game weapon set (_GIVE_WEAPON_COLLECTION_TO_PED is in natives.hpp; collection hashes from its script call sites).
 
 constexpr uint32_t call_site = 34231; // any number: the scripts pass their own call-site ids here
@@ -651,6 +658,71 @@ inline void return_to_me() {
     note("back to your character");
 }
 
+// Bring The Other Character Here / Go To The Other Character (idea from ViceHook, MIT; our own chain): the other story
+// character's ped from VI_GET_SECONDARY_PLAYER_PED (declared above), then for Bring SET_ENTITY_COORDS on them 2.5 m in
+// front of you (put_coords, the scripts' 9 slots), for Go To GET_ENTITY_COORDS on them and our teleport() beside them
+// (you, or the vehicle you are in). Parked off the map (z below -100 or above 2000: modpapi's trainer saw the parked ped high up)
+// Go To does nothing and says to bring them instead. Each result on the Status row and in the log ("vimenu: status:
+// other character: ...").
+struct other_char_job {
+    int want = 0; // 1 bring, 2 go to
+    int step = 0; // 0 idle, 1 their ped asked, 2 their position asked
+    call_once c;
+    uint64_t ped[2] = {0, 0};
+    static std::string who(const uint64_t p[2]) {
+        char b[48];
+        std::snprintf(b, sizeof(b), "%llx:%llx", static_cast<unsigned long long>(p[0]), static_cast<unsigned long long>(p[1]));
+        return b;
+    }
+    void start(int w) {
+        if (step) return;
+        want = w;
+        if (!c.post(&secondary_player_ped, {})) { note("other character: could not ask the game"); return; }
+        step = 1;
+    }
+    void tick() {
+        if (!step) return;
+        uint64_t r[4];
+        const int s = c.poll(r);
+        if (s == 0) return;
+        if (step == 1) {
+            step = 0;
+            if (s < 0) { note("other character: the game did not answer VI_GET_SECONDARY_PLAYER_PED"); return; }
+            ped[0] = r[0];
+            ped[1] = r[1];
+            if (!has(ped)) { note("other character: none available right now (no ped)"); return; }
+            if (same_ped(ped, g_me.ped)) { note("other character: the game answered your own ped (" + who(ped) + "), nobody to move"); return; }
+            if (want == 1) {
+                const vec f = fwd_of(g_me.heading);
+                const vec at = {g_me.pos.x + f.x * 2.5f, g_me.pos.y + f.y * 2.5f, g_me.pos.z};
+                put_coords(ped, at);
+                char b[160];
+                std::snprintf(b, sizeof(b), "other character: brought %s to (%.1f, %.1f, %.1f), 2.5 m in front of you", who(ped).c_str(), at.x, at.y, at.z);
+                note(b);
+                return;
+            }
+            if (!c.post(find("GET_ENTITY_COORDS"), {ped[0], ped[1], 0})) { note("other character: could not ask where they are"); return; }
+            step = 2;
+            return;
+        }
+        step = 0;
+        if (s < 0) { note("other character: their position could not be read"); return; }
+        const vec at = unpack(r);
+        char b[180];
+        if (at.z < -100.0f || at.z > 2000.0f) {
+            std::snprintf(b, sizeof(b), "other character: %s is parked off the map (z %.0f): use Bring The Other Character Here instead", who(ped).c_str(), at.z);
+            note(b);
+            return;
+        }
+        const vec to = {at.x + 1.5f, at.y, at.z};
+        teleport(to);
+        std::snprintf(b, sizeof(b), "other character: went to %s at (%.1f, %.1f, %.1f)%s", who(ped).c_str(), at.x, at.y, at.z,
+                      g_me.in_vehicle ? " (with your vehicle)" : "");
+        note(b);
+    }
+};
+inline other_char_job g_other;
+
 // ---------------------------------------------------------------- player options state
 
 struct options {
@@ -658,11 +730,14 @@ struct options {
     bool super_jump = false, beast = false, fast_run = false, fast_swim = false, oxygen = false;
     bool custom_move = false, custom_swim = false;
     float move_speed = 1.0f, swim_speed = 1.0f;
+    float run_boost = 1.6f; // Fast Run's push: times a normal sprint
     bool never_wanted = false;
     int wanted = 0;
     bool intox = false;
     float intox_level = 0.6f;
     bool moon = false, force_gun = false;
+    bool explosive = false; // Explosive Bullets (idea from ViceHook, MIT)
+    int boom_type = 2;      // its explosion type (ViceHook's 2)
     int slam_type = 0;
     held h_god, h_ragdoll, h_never, h_never_clear, h_rate, h_oxygen, h_ignore, h_ammo, h_clip;
     poller p_swim, p_shoot, p_aim;
@@ -690,6 +765,10 @@ inline bool protected_now() { return o.god || (g_protect_until && GetTickCount()
 // the jump's own movement the next frames (not proven). IS_PED_JUMPING never read true in game (2026-12-07 log). No super-jump native
 // exists on this build (menubase also does it by hand). Damage is off until a few seconds after the landing (a 15 m
 // fall otherwise hurts), and the jump's height is logged ("vimenu: check super jump: ...").
+// No Experimental needed: SET_ENTITY_VELOCITY (4 slots: the ped, the vector in two; the scripts' layout, e.g.
+// 0x0DC5CFBFA0C6288D.ysc.cs:91235), IS_ENTITY_IN_AIR and GET_ENTITY_COORDS are all named and script-confirmed. VI's
+// 61 story cheats (fork-review natives3/cheats.json) have no super jump, and no SET_SUPER_JUMP_THIS_FRAME was found
+// (fork-review natives/menu-natives.md:124).
 struct jump_state {
     DWORD at = 0;       // when the jump button was pressed, 0 = no jump
     DWORD kick_from = 0; // when the kicks started (0: not yet)
@@ -707,10 +786,9 @@ struct jump_state {
 inline jump_state g_jump;
 inline void jump_pressed() {
     if (!(o.super_jump || o.beast)) return;
-    if (!g_me.have || g_me.in_vehicle || !g_m.experimental) {
+    if (!g_me.have || g_me.in_vehicle) {
         if (g_diag_log)
-            g_diag_log(!g_m.experimental ? "vimenu: super jump press ignored: Experimental Features is off"
-                       : g_me.in_vehicle ? "vimenu: super jump press ignored: in a vehicle" : "vimenu: super jump press ignored: no player ped yet");
+            g_diag_log(g_me.in_vehicle ? "vimenu: super jump press ignored: in a vehicle" : "vimenu: super jump press ignored: no player ped yet");
         return;
     }
     const DWORD now = GetTickCount();
@@ -728,9 +806,9 @@ inline void jump_kick() {
     pack(a, {f.x * ahead_v, f.y * ahead_v, up});
     g_ch.fire(find("SET_ENTITY_VELOCITY"), a);
 }
-inline void jump_tick(bool x) {
+inline void jump_tick() {
     jump_state &j = g_jump;
-    const bool on = (o.super_jump || o.beast) && g_me.have && x && !g_me.in_vehicle;
+    const bool on = (o.super_jump || o.beast) && g_me.have && !g_me.in_vehicle;
     if (!j.at) return;
     if (!on) { j.reset(); return; }
     const DWORD now = GetTickCount(), t = now - j.at;
@@ -765,26 +843,81 @@ inline void push_entity(const uint64_t e[2], float strength) {
     for (uint64_t b : {0ull, 0ull, 1ull, 1ull, 0ull, 1ull}) a.push_back(b);
     g_ch.fire(find("APPLY_FORCE_TO_ENTITY"), a);
 }
+// Explosive Bullets (idea from ViceHook, MIT; our own chain): each read of IS_PED_SHOOTING that says a shot went off
+// asks GET_ENTITY_PLAYER_IS_FREE_AIMING_AT (as Force Gun does), then GET_ENTITY_COORDS of that target, then
+// ADD_EXPLOSION there with ground_slam's 7-slot layout (position (2), type, scale, audible, invisible, shake). Only a
+// target you aim at, never yourself; nothing aimed at, nothing happens. Each explosion is logged ("vimenu: explosive
+// bullets: ...", at most one line a second, with the count). All three natives are named in natives.hpp; none is
+// async or kept per script (asi/vimenu_asi.cpp async_natives / owner_ledger).
+inline call_once g_boom_at;
+inline uint64_t g_boom_target[2] = {0, 0};
+inline int g_booms = 0, g_booms_logged = 0;
+inline DWORD g_boom_log_at = 0, g_boom_miss_at = 0;
+inline void boom_log(const char *s) { if (g_diag_log) g_diag_log((std::string("vimenu: explosive bullets: ") + s).c_str()); }
+inline void boom_at(const uint64_t t[2]) {
+    if (g_boom_at.busy()) return;
+    g_boom_target[0] = t[0];
+    g_boom_target[1] = t[1];
+    g_boom_at.post(find("GET_ENTITY_COORDS"), {t[0], t[1], 0});
+}
+inline void boom_tick() {
+    if (!g_boom_at.busy()) return;
+    uint64_t r[4];
+    const int s = g_boom_at.poll(r);
+    if (s == 0) return;
+    if (s < 0 || !o.explosive || !g_me.have) return;
+    const vec at = unpack(r);
+    std::vector<uint64_t> a;
+    pack(a, at);
+    for (uint64_t b : {static_cast<uint64_t>(o.boom_type), f32(1.0f), 1ull, 0ull, f32(0.5f)}) a.push_back(b);
+    g_ch.fire(find("ADD_EXPLOSION"), a);
+    ++g_booms;
+    const DWORD now = GetTickCount();
+    if (now - g_boom_log_at >= 1000 || g_booms_logged == 0) {
+        char b[200];
+        std::snprintf(b, sizeof(b), "explosion %d (type %d) on %llx:%llx at (%.1f, %.1f, %.1f)", g_booms, o.boom_type,
+                      static_cast<unsigned long long>(g_boom_target[0]), static_cast<unsigned long long>(g_boom_target[1]), at.x, at.y, at.z);
+        boom_log(b);
+        g_boom_log_at = now;
+        ++g_booms_logged;
+    }
+}
+
 inline call_once g_aim_call;
-inline int g_aim_want = 0; // 1 push
-inline void aim_push() {
+inline int g_aim_want = 0; // bits: 1 push (Force Gun / Push What I Aim At), 2 explode (Explosive Bullets)
+inline void aim_ask(int want) {
     if (g_aim_call.busy()) return;
     o.aim_out[0] = o.aim_out[1] = 0;
-    if (g_aim_call.post(find("GET_ENTITY_PLAYER_IS_FREE_AIMING_AT"), {g_me.player, reinterpret_cast<uint64_t>(o.aim_out)})) g_aim_want = 1;
+    if (g_aim_call.post(find("GET_ENTITY_PLAYER_IS_FREE_AIMING_AT"), {g_me.player, reinterpret_cast<uint64_t>(o.aim_out)})) g_aim_want = want;
 }
+inline void aim_push() { aim_ask(1); }
 inline void aim_tick() {
     uint64_t r[4];
     const int s = g_aim_call.poll(r);
     if (s == 0 || !g_aim_want) return;
+    const int want = g_aim_want;
     g_aim_want = 0;
-    if (s > 0 && (r[0] & 0xFF) && has(o.aim_out)) { push_entity(o.aim_out, 60.0f); note("pushed"); }
-    else note("not aiming at anything");
+    const bool hit = s > 0 && (r[0] & 0xFF) && has(o.aim_out) && !same_ped(o.aim_out, g_me.ped);
+    if (want & 1) {
+        if (hit) { push_entity(o.aim_out, 60.0f); note("pushed"); }
+        else note("not aiming at anything");
+    }
+    if (want & 2) {
+        if (hit) boom_at(o.aim_out);
+        else if (GetTickCount() - g_boom_miss_at >= 2000) { g_boom_miss_at = GetTickCount(); boom_log("a shot, but not aimed at anything (no explosion)"); }
+    }
 }
-inline void force_gun_tick(bool x) {
-    const bool on = o.force_gun && g_me.have && x;
-    if (o.p_shoot.step(find("IS_PED_SHOOTING"), g_me.me(), 80, on)) {
+// Force Gun and Explosive Bullets share one shooting read and one aim read. Read every tick (a shot's flag may hold
+// for a frame only; the 80 ms read Force Gun had could miss single shots): Force Gun pushes once a burst starts,
+// Explosive Bullets acts on every read that says shooting (one target at a time: the aim and coords reads are single).
+inline void shoot_tick(bool x) {
+    const bool on = (o.force_gun || o.explosive) && g_me.have && x;
+    if (o.p_shoot.step(find("IS_PED_SHOOTING"), g_me.me(), 0, on)) {
         const bool sh = (o.p_shoot.r[0] & 0xFF) != 0;
-        if (sh && !o.was_shooting) aim_push();
+        int want = 0;
+        if (sh && o.force_gun && !o.was_shooting) want |= 1;
+        if (sh && o.explosive) want |= 2;
+        if (want) aim_ask(want);
         o.was_shooting = sh;
     }
 }
@@ -1357,6 +1490,55 @@ inline void speed_check(float rate, bool p) {
 
 // ---------------------------------------------------------------- per frame
 
+// Fast Run push. VI has no sprint multiplier: none of its 61 story cheats is a speed one (fork-review natives3/cheats.json),
+// SET_RUN_SPRINT_MULTIPLIER_FOR_PLAYER was not found (fork-review natives/menu-natives.md:124), and the move rate stops at
+// 1.15 (about 7 m/s against 6 in game, 2026-12-07). So while the player sprints on foot with the menu closed
+// (IS_PED_SPRINTING, polled every 100 ms) the ped is pushed each tick: SET_ENTITY_VELOCITY(ped, heading * speed, z as
+// GET_ENTITY_VELOCITY last read it). The speed ramps over 0.6 s up to Fast Run Boost times a normal sprint (7 m/s): a
+// fixed target, not the speed read (that includes the push and would climb). Nothing while rising or falling (|z| > 2),
+// and it stops on the tick the sprint reads false. Each sprint's top speed goes to the log ("vimenu: check fast run boost").
+inline constexpr float normal_sprint = 7.0f;
+struct run_boost_state {
+    poller p_sprint, p_vel;
+    bool sprinting = false;
+    DWORD from = 0;
+    float vz = 0, top = 0, target = 0;
+    int pushes = 0;
+};
+inline run_boost_state g_run;
+inline void run_boost_tick(bool p) {
+    run_boost_state &r = g_run;
+    const bool armed = o.fast_run && p && !g_me.in_vehicle && !vx::vmenu::g.open;
+    const auto me = g_me.me();
+    if (r.p_sprint.step(find("IS_PED_SPRINTING"), me, 100, armed)) r.sprinting = (r.p_sprint.r[0] & 0xFF) != 0;
+    if (!armed) r.sprinting = false;
+    if (r.p_vel.step(find("GET_ENTITY_VELOCITY"), {me[0], me[1], static_cast<uint64_t>(-1)}, 100, armed && r.sprinting))
+        r.vz = unpack(r.p_vel.r).z;
+    const DWORD now = GetTickCount();
+    if (!r.sprinting) {
+        if (r.from) {
+            char b[200];
+            std::snprintf(b, sizeof(b), "vimenu: check fast run boost: %d pushes toward %.1f m/s over %.1f s of sprint; top speed read %.1f m/s",
+                          r.pushes, r.target, (now - r.from) / 1000.0, r.top);
+            if (g_diag_log) g_diag_log(b);
+            r.from = 0;
+        }
+        return;
+    }
+    if (!r.from) { r.from = now; r.top = 0; r.pushes = 0; }
+    r.top = std::max(r.top, g_me.speed);
+    if (r.vz > 2.0f || r.vz < -2.0f) return;
+    const float ramp = std::min(1.0f, (now - r.from) / 600.0f);
+    r.target = normal_sprint * o.run_boost;
+    const float sp = normal_sprint + (r.target - normal_sprint) * ramp;
+    if (o.run_boost <= 1.0f) return;
+    const vec f = fwd_of(g_me.heading);
+    std::vector<uint64_t> a = me;
+    pack(a, {f.x * sp, f.y * sp, r.vz});
+    g_ch.fire(find("SET_ENTITY_VELOCITY"), a);
+    ++r.pushes;
+}
+
 inline void tick() {
     if (!g_ch.get()) return;
     store_load();
@@ -1374,8 +1556,11 @@ inline void tick() {
     g_ped_maker.tick();
     model_tick();
     aim_tick();
-    jump_tick(x);
-    force_gun_tick(x);
+    boom_tick();
+    g_other.tick();
+    jump_tick();
+    run_boost_tick(p);
+    shoot_tick(x);
     suicide_tick();
     diag_tick();
     if (g_protect_until && GetTickCount() >= g_protect_until) g_protect_until = 0;
@@ -1459,9 +1644,15 @@ inline void page_player(std::vector<item> &v, bool p, bool x) {
     v.push_back(check("Everyone Ignore Player", std::string("People and police take no notice of you.") + exp_note, &o.ignore,
                       [me] { if (!o.ignore) g_ch.fire(find("SET_EVERYONE_IGNORE_PLAYER"), {me[0], me[1], 0}); }, p && x));
     v.push_back(header("Movement"));
-    v.push_back(check("Super Jump", std::string("Jump much higher and further than you normally could.") + exp_note, &o.super_jump, {}, p && x));
-    v.push_back(check("Beast Mode", std::string("Leap even higher and further than super jump.") + exp_note, &o.beast, {}, p && x));
-    v.push_back(check("Fast Run", "Run 15% faster (1.15, the highest move rate the game takes).", &o.fast_run, {}, p));
+    v.push_back(check("Super Jump", "Jump much higher and further than you normally could (jump button, menu closed).", &o.super_jump, [] {
+        if (g_diag_log) g_diag_log(o.super_jump ? "vimenu: Super Jump on: the jump button now kicks you up" : "vimenu: Super Jump off");
+    }, p));
+    v.push_back(check("Beast Mode", "Leap even higher and further than super jump.", &o.beast, [] {
+        if (g_diag_log) g_diag_log(o.beast ? "vimenu: Beast Mode on: the jump button now kicks you up" : "vimenu: Beast Mode off");
+    }, p));
+    v.push_back(check("Fast Run", "Run faster: the highest move rate the game takes (1.15), and while you sprint on foot a push up to the boost below.",
+                      &o.fast_run, {}, p));
+    v.push_back(fslider("Fast Run Boost", "How fast Fast Run pushes a sprint, times a normal sprint (about 7 m/s).", &o.run_boost, 1.0f, 2.5f, 0.1f));
     v.push_back(check("Fast Swim", "Swim 15% faster (1.15, the highest move rate the game takes).", &o.fast_swim, {}, p));
     v.push_back(check("Custom Move Speed", "Use the move speed below on land.", &o.custom_move, {}, p));
     v.push_back(fslider("Move Speed", "Your move rate on land (1 = normal, 1.15 the game's most).", &o.move_speed, 0.5f, max_move_rate, 0.05f));
@@ -1495,6 +1686,12 @@ inline void page_player(std::vector<item> &v, bool p, bool x) {
     v.push_back(header("Scenarios"));
     v.push_back(sub("Player Scenarios", "Animations and dances.", P_SCENARIOS));
     v.push_back(button("Force Stop Scenario", "Stops what you are playing.", [] { stop_scenario(); }, p));
+    // Idea from ViceHook, MIT (our own chain: other_char_job).
+    v.push_back(header("The Other Character"));
+    v.push_back(button("Bring The Other Character Here", std::string("Jason or Lucia, whoever you are not playing, 2.5 m in front of you.") + exp_note,
+                       [] { g_other.start(1); }, p && x && !g_other.step));
+    v.push_back(button("Go To The Other Character", std::string("You (or your vehicle) beside the other story character; not while they are "
+                       "parked off the map.") + exp_note, [] { g_other.start(2); }, p && x && !g_other.step));
     v.push_back(header("Extras"));
     v.push_back(sub("Superpowers", "Force gun, ground slam, moon gravity, possess people.", P_POWERS));
     v.push_back(sub("Bodyguards", "People who follow you and fight for you.", P_GUARDS));
@@ -1928,6 +2125,14 @@ inline void page_weapons(std::vector<item> &v, bool p, bool x) {
     v.push_back(check("No Reload", "Never reload.", &o.no_reload, [] {
         if (!o.no_reload) g_ch.fire(find("_SET_PED_INFINITE_AMMO_CLIP"), {g_me.ped[0], g_me.ped[1], 0});
     }, p));
+    // Idea from ViceHook, MIT (our own chain: shoot_tick / aim_tick / boom_tick). No one-shot-kill row exists to sit
+    // beside; Force Gun (Superpowers) shares its shooting and aim reads.
+    v.push_back(check("Explosive Bullets", std::string("What you shoot at while aiming explodes (a person, vehicle or object; never you).") + exp_note,
+                      &o.explosive, [] {
+        if (o.explosive) g_booms = g_booms_logged = 0;
+        boom_log(o.explosive ? "on" : "off");
+    }, p && x));
+    v.push_back(islider("Explosive Bullets Type", "The explosion type of Explosive Bullets.", &o.boom_type, 0, 40, 1));
     v.push_back(islider("Set All Ammo Count", "The ammo amount used below and when weapons are given.", &o.ammo, 0, 9999, 50));
     v.push_back(button("Refill All Ammo", "Sets every ammo type to the amount above.", [] {
         for (const auto &t : ammo_types)

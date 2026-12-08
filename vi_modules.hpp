@@ -16,3 +16,6 @@
 #if __has_include("vi_emotes.hpp")
 #include "vi_emotes.hpp"
 #endif
+#if __has_include("vi_money.hpp")
+#include "vi_money.hpp"
+#endif

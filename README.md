@@ -9,6 +9,20 @@ authors. It only follows vMenu's layout, so anyone who has used vMenu will feel 
 
 ## What's new
 
+- **Add Money that works.** Story cash is the inventory item `currency_cash`, and the game's item give can't
+  create it. Add Money (Money & Cheats) asks larp to run the game's own $250,000 money cheat code, then reads your
+  balance before and after. Tried in game: $9 -> $20,000. The carried-cash counter seems capped at $20,000, so one
+  press fills it. This needs a larp with the cash call, started with `LARP_SHVI_CASH=1`.
+- **One Money & Cheats page.** Add Money, Read Balance, pickups and drugs are on one page, with the game's
+  cheat codes one step in (Cheat Codes).
+- **Controller switch on the main menu.** It's also still in Misc Settings, and it takes effect at once, even
+  while the menu is open.
+- **New, not yet tried in game:** bring the other character to you or go to them, and Explosive Bullets (both
+  Experimental); Follow PC Clock (Weather & Time). These are ideas from
+  [ViceHook](https://github.com/0x000NULL/vicehook) (MIT).
+- **Vehicle looks** (paint, tint, neon colours) are applied with the game's recipe natives, as its scripts do.
+  Liveries, plates, rims, tyre smoke and extras have no setter in VI and are marked "Not In This Game". Not yet
+  confirmed in game.
 - **Controller support, and a switch for it.** RB + D-pad Right opens the menu, the D-pad moves, A selects and B
   goes back. Misc Settings > **Controller Controls The Menu** (`Controller=` in `vimenu.ini`, on by default) turns
   that off: then only the keyboard opens and drives the menu, and the controller keeps playing the game while it is
@@ -51,8 +65,9 @@ The main menu follows vMenu's order:
 - **No Clip**: fly through everything. Pad: left stick moves where the camera looks, right stick
   turns, RT up, LT down, hold A for fast. Keys: W/S A/D, Space up, Ctrl down, Shift fast. In a
   vehicle, the vehicle flies.
-- **Money & Cheats**: Add Money ($250,000) and the game's other cheat codes, entered for you. Cheats
-  must be unlocked in your save; Check Money & Cheats tells you.
+- **Money & Cheats**: Add Money with your balance read back, pickups, drugs, and the game's other cheat
+  codes entered for you (Cheat Codes). Cheat codes must be unlocked in your save; Check Cheats Unlocked
+  tells you.
 - **Filmmaker**, **Display Settings**, **Misc Settings**, **Developer Features**, **About**, and
   **Classic Pages** (the earlier pages: cheats, outfits, camera, old spawners).
 - **VX Patrol (Police)**: an optional police role-play mode, off unless `[VXPolice] Enabled=1` is in
@@ -76,6 +91,8 @@ script wrappers for them.
   - version 4: pad sticks and triggers, and keeping some of them from the game (No Clip on a pad);
   - version 5: keeping only the keyboard from the game, so the controller keeps playing while the menu is driven
     from the keyboard (Controller off).
+  - Add Money: larp's cash call (script call `0xFFFFFF09`, which runs the game's playercash cheat body), on when larp
+    is started with `LARP_SHVI_CASH=1`. Without it Add Money says so and changes nothing.
 
   Wear Outfit and weapon giving need a larp with the outfit and give wrappers; an older one refuses them and the page
   says so. The vMenu-look drawing needs the Script Hook VI drawing calls (`shvi_plugin_load`); without them the menu is

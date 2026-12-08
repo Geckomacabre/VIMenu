@@ -1282,20 +1282,22 @@ inline cheat_player g_cheat;
 inline bool g_can_press_pad = false;
 
 // Reads what decides whether money can be had: the unlock the cheat script checks before it applies a cheat
-// (UNLOCK_IS_UNLOCKED(0xCA39875F, 0), c3607fd5 at 0x9b318) and the cash your ped carries (GET_PED_MONEY: compare with
-// the HUD; chiev-vi found it to be a ped's loot cash, not the balance).
+// (UNLOCK_IS_UNLOCKED(0xCA39875F, 0), c3607fd5 at 0x9b318), the money cheat's own unlock (unlock_cheat_playercash
+// 0x7F287FC1, func_09C10E checks it per cheat: natives3/cheats.md 1.6) and the cash your ped carries (GET_PED_MONEY:
+// compare with the HUD; chiev-vi found it to be a ped's loot cash, not the balance).
 struct money_check {
-    int unlock = -1, cash = -1;
+    int unlock = -1, cash = -1, cash_cheat = -1;
     std::string note;
     void start() {
-        if (unlock >= 0 || cash >= 0 || !g_me.have) return;
+        if (unlock >= 0 || cash >= 0 || cash_cheat >= 0 || !g_me.have) return;
         unlock = g_ch.post(find("UNLOCK_IS_UNLOCKED"), {0xCA39875Full, 0});
+        cash_cheat = g_ch.post(find("UNLOCK_IS_UNLOCKED"), {0x7F287FC1ull, 0});
         cash = g_ch.post(find("GET_PED_MONEY"), {g_me.ped[0], g_me.ped[1]});
         note = "reading...";
     }
     void tick() {
-        if (unlock < 0 && cash < 0) return;
-        for (int s : {unlock, cash}) {
+        if (unlock < 0 && cash < 0 && cash_cheat < 0) return;
+        for (int s : {unlock, cash, cash_cheat}) {
             const uint32_t st = g_ch.state(s);
             if (s >= 0 && st != tr::DONE && st != tr::FAILED) return;
         }
@@ -1309,10 +1311,13 @@ struct money_check {
             return std::string(what) + " " + std::to_string(static_cast<int32_t>(r));
         };
         std::string a = read(unlock, "cheat unlock");
+        std::string c = read(cash_cheat, "money cheat unlock");
         std::string b = read(cash, "ped cash $");
         if (a == "cheat unlock 1") a = "cheats unlocked: yes";
         else if (a == "cheat unlock 0") a = "cheats unlocked: no (codes may do nothing)";
-        note = a + ", " + b;
+        if (c == "money cheat unlock 1") c = "money cheat unlocked: yes";
+        else if (c == "money cheat unlock 0") c = "money cheat unlocked: no (its code does nothing)";
+        note = a + ", " + c + ", " + b;
     }
 };
 inline money_check g_money;

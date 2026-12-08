@@ -196,6 +196,12 @@ bool is_look_route(const wrapper_route &r) { return r.offset == 0xFFFFFF05u || r
 // (no game native has it) with the person's 2 cells.
 constexpr uint64_t become_hash = 0x4C41525042454321ull;
 constexpr uint32_t become_offset = 0xFFFFFF04u;
+// Adding cash: the game's own playercash body ($250,000), which larp-sf-cash runs as script_call(native, 0xFFFFFF09) at
+// the engine's next call of the cheat program's LB/RB handler (LARP_SHVI_CASH=1). The money page posts this made-up
+// hash ("LARPCASH", vi_money.hpp larp_cash) with no cells.
+constexpr uint64_t cash_hash = 0x4C41525043415348ull;
+constexpr uint32_t cash_offset = 0xFFFFFF09u;
+constexpr uint32_t pad_lb_rb = 0x400u | 0x800u; // LARP_PAD_LEFT_SHOULDER | LARP_PAD_RIGHT_SHOULDER
 const wrapper_route *route_of(uint64_t hash) {
     for (const auto &r : wrapper_routes)
         if (r.hash == hash)
@@ -494,6 +500,8 @@ struct channel_host {
             return fail(1);
         if (s.hash == become_hash)
             return run_become(s, now, first);
+        if (s.hash == cash_hash)
+            return run_cash(s, now, first);
         if (const char *name = async_name(s.hash)) {
             const wrapper_route *route = route_of(s.hash);
             if (route && larp_has_script_call(g_larp))
@@ -561,6 +569,49 @@ struct channel_host {
         }
         log("vimenu: switch to %llx:%llx: %s", static_cast<unsigned long long>(in[0]), static_cast<unsigned long long>(in[1]),
             r == 1 ? "done, you are that person" : r == 2 ? "already the player" : "refused (not a person)");
+        for (int i = 0; i < vx::tr::rets; ++i)
+            s.ret[i] = 0;
+        s.ret[0] = r;
+        ++s.calls;
+        ++b->calls;
+        return true;
+    }
+
+    // The game's playercash body (cash_hash above). larp waits for the cheat program's LB/RB handler, so LB+RB are
+    // pressed for the call (the input hold let go meanwhile; the next frame says both again). ret[0]: 1 ran, 0 the cheat
+    // object had no owner. Errors: 5 this larp has no script_call, 6 the cheat program's LB/RB handler did not come in
+    // time (or the call failed), 8 larp refused it (an older larp, LARP_SHVI_CASH not 1, or a check failed: its log says).
+    bool run_cash(vx::tr::slot &s, uint64_t now, bool first) {
+        if (first)
+            g_calls.note(s, nullptr, 0, "", now);
+        auto end = [&](uint32_t e, const char *why) {
+            log("vimenu: cash not added: %s", why);
+            s.error = e;
+            ++b->refused;
+            s.state.store(vx::tr::FAILED, std::memory_order_release);
+            return false;
+        };
+        if (!larp_has_script_call(g_larp))
+            return end(5, "this larp has no script_call");
+        const bool press = larp_has_pad_press(g_larp);
+        if (press) {
+            g_larp->hold_input(0);
+            g_larp->pad_press(pad_lb_rb);
+        }
+        uint64_t r = 0;
+        const int32_t st = g_larp->script_call(native_program, cash_offset, nullptr, 0, &r, 1, nullptr);
+        if (press)
+            g_larp->pad_press(0);
+        if (st != larp_ok) {
+            char why[128];
+            snprintf(why, sizeof(why), "larp's script_call gave status %d (%s)", st,
+                     st == larp_unsupported ? "refused: larp-sf-cash with LARP_SHVI_CASH=1 needed, or a check failed"
+                     : st == larp_not_ready ? "the cheat program's LB/RB handler did not come in time"
+                                            : "the call failed");
+            return end(st == larp_unsupported ? 8 : 6, why);
+        }
+        log("vimenu: cash: %s", r == 1 ? "the game's playercash body ran ($250,000 as far as pocket and bank have room)"
+                                       : "not run: the game's cheat object has no owner yet");
         for (int i = 0; i < vx::tr::rets; ++i)
             s.ret[i] = 0;
         s.ret[0] = r;
@@ -1222,6 +1273,9 @@ void menu_frame() {
             g_swallow = true;
         }
     }
+    // The controller switch (main menu, Misc Settings) takes effect at once, also while the menu is open.
+    if (g.open)
+        g_kb_menu = !vx::vmenu::g_pad_menu && larp_has_hold_keys(g_larp);
     if (!g.open)
         hide_menu();
     g_ch.set_menu_open(g.open);
@@ -1273,6 +1327,8 @@ void script_main() {
     vx::vi::self::g_note_log = [](const char *s) { log("vimenu: status: %s", s); };
     // Read-backs after God Mode, Freeze Player, Commit Suicide and super jump ("vimenu: check ...").
     vx::vi::self::g_diag_log = [](const char *s) { log("%s", s); };
+    vx::vi::vehicle::g_log = [](const char *s) { log("%s", s); };
+    vx::vi::world::g_log = [](const char *s) { log("%s", s); };
     g_host.create();
     vx::trainer::load_models(&g_rt);
     log("vimenu: open key %d (virtual key), pad buttons 0x%X; settings in %s", g_open_vk, g_open_pad, ini_path().c_str());

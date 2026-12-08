@@ -3,9 +3,9 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //
 // The list is vimenu_anims.txt beside the plugin: one clip dictionary a line, "dictionary<TAB>clip<TAB>clip...".
-// A dictionary known only by its hash is written "#xxxxxxxx". The file is made from the game's own animation archive
-// (game data, so it is not in the repository; the README's data section has its format). Without the file the page says
-// so and nothing else changes. vimenu_emote_names.txt ("category<TAB>name<TAB>dictionary<TAB>clip") names the ones that make an emote in plain words
+// A dictionary known only by its hash is written "#xxxxxxxx". tools/gen_anims.py makes the file from the game's own
+// animation archive (game data, so it is not in the repository). Without the file the page says so and nothing else
+// changes. vimenu_emote_names.txt (tools/gen_emotes.py, from the list) names the ones that make an emote in plain words
 // ("Lean On Railing, Phone (Male)") with a category each; Categories, Search, Favorites and Recent show those names, and
 // Every Animation keeps the game's own. Animations play through the Player Scenarios player (vi_self.hpp, PLAY_ENTITY_SCRIPTED_ANIM), so they need
 // Experimental on until that call is confirmed in game.
@@ -382,8 +382,8 @@ inline void search(const std::string &q) {
 // ---------------------------------------------------------------- the pages
 
 inline void missing(std::vector<item> &v) {
-    v.push_back(vm::button("No animation list", "vimenu_anims.txt is not beside vimenu.asi. Make it from the game's animation "
-                           "archive (see the README), then open this page again.", {}, false));
+    v.push_back(vm::button("No animation list", "vimenu_anims.txt is not beside vimenu.asi. Make it with tools/gen_anims.py "
+                           "from the game's animation archive, then open this page again.", {}, false));
     v.push_back(vm::button("Read The List Again", "After putting vimenu_anims.txt beside vimenu.asi.", [] { g_state = 0; }));
 }
 
@@ -405,8 +405,8 @@ inline void page_emotes(std::vector<item> &v, bool p, bool x) {
     }));
     v.push_back(vm::sub("Categories", "Dancing, gestures, leaning, sitting, smoking, drinking, phone, animals and more.", P_CATS));
     if (!names_ready())
-        v.push_back(vm::button("No emote names", "vimenu_emote_names.txt is not beside vimenu.asi (see the README): "
-                               "emotes show the game's own names.", {}, false));
+        v.push_back(vm::button("No emote names", "vimenu_emote_names.txt is not beside vimenu.asi (make it with tools/gen_emotes.py "
+                               "from vimenu_anims.txt): emotes show the game's own names.", {}, false));
     char b[160];
     sprintf_s(b, "All %zu animations of the game in %zu dictionaries, by their names.", g_db.clips.size(), g_db.dicts.size());
     v.push_back(open_row("Every Animation", b, [] {

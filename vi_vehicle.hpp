@@ -8,8 +8,9 @@
 // scripts, argument values copied from real call sites) run without Experimental; natives from natives_more.hpp
 // (slot counts derived, source "derived") and guessed argument values only run with Experimental on. The guard is in
 // fire()/ask() themselves, so a toggle left on stops calling a derived native when Experimental goes off.
-// Not offered (no native on this build): plate text/style, mod kits/upgrade slots, liveries, wheel type/rims, stance,
-// xenon/headlight colour, tyre smoke, turbulence, radio, blips, horn tunes, torque multiplier.
+// Not offered (no native on this build): plate text/style, mod kits/upgrade slots, liveries, extras, wheel type/rims,
+// stance, xenon/headlight colour, tyre smoke, turbulence, radio, blips, horn tunes, torque multiplier. Paint, neon colour,
+// window tint and styling are the game's look recipes (see add_recipe below).
 // GET_CLOSEST_VEHICLE is not used (flags 70 froze the game); GET_PED_NEARBY_VEHICLES writes a VM array (not used).
 //
 // Page ids 400-699 (vmenu.hpp "VI Menu modules").
@@ -32,6 +33,7 @@
 // Map categories and the look lists are left out.
 #if __has_include("vi_vehicle_data.hpp")
 #include "vi_vehicle_data.hpp"
+#include "emergency_data.hpp"
 #define VI_HAVE_VEHICLE_DATA 1
 #else
 #define VI_HAVE_VEHICLE_DATA 0
@@ -43,21 +45,6 @@ struct recipe { const char *group; const char *label; const char *name; };
 inline constexpr const char *recipe_groups[] = {""};
 inline constexpr recipe recipes[] = {{"", "", ""}};
 } // namespace vx::vi::vehicle::data
-#endif
-// Police & Emergency's forces, their styles and the police population sets: game-derived too, a file of its own.
-// Without it the page keeps only Police Car For This Area (the game picks that one itself).
-#if __has_include("emergency_data.hpp")
-#include "emergency_data.hpp"
-#define VI_HAVE_EMERGENCY_DATA 1
-#else
-#define VI_HAVE_EMERGENCY_DATA 0
-namespace vx::vi::vehicle::emergency {
-struct style { const char *force; const char *label; const char *model; uint64_t id; uint32_t looks[3]; const char *recipes; };
-inline constexpr const char *forces[] = {""};
-inline constexpr style styles[] = {{"", "", "", 0, {0, 0, 0}, ""}};
-struct pop_set { uint32_t set; const char *seen; };
-inline constexpr pop_set police_sets[] = {{0, ""}};
-} // namespace vx::vi::vehicle::emergency
 #endif
 
 namespace vx::vi::vehicle {
@@ -355,7 +342,37 @@ inline void record_look(ent v, uint32_t hash, bool add) {
     if (add) l.push_back(hash);
 }
 
-// Look changes go one at a time, 2.6 s apart (the game's look system is asynchronous; gta6-menu-base waits 2.5 s).
+// The game's look system. This build has no colour, livery, mod, extra, tint, plate or tyre-smoke setter in the vehicle
+// block (the natives sort by name there: SET_VEHICLE_C*, SET_VEHICLE_EXTRA, SET_VEHICLE_LIVERY, SET_VEHICLE_WINDOW_TINT
+// fall where only flag/float setters sit, e.g. 0xBF127666B81CD656 takes 3000/8000/20000, 0xDC8C912209CD9763 takes 2500).
+// Every look is a recipe, put on with 0xF8D9720AB9633C40(vehicle, recipe hash) and taken off with 0xBAF45734DD937C4E:
+// the scripts call the add straight, back to back, with no availability check, no wait and no apply step after it
+// (0xA59181FFDB0364A6.ysc.cs:72000-72020, 0x224CF31C94E0534D.ysc.cs:967-974, 0x6F5A59B0B9E4FBBE.ysc.cs:33140 remove then
+// 33347 add; 109 add sites in 26 scripts). The menu used to ask 0x2A3EF9B7C56C783A first and add only on a true answer:
+// the scripts call that once (shared.ysc.cs:2262475, a wrapper nothing calls), and in game the add never ran. Now the
+// add goes straight out and both reads are only logged ("vimenu: vehicle look: ..."). The slot layout (2 vehicle slots,
+// the hash in one) is the scripts', so these run without Experimental. Whether the game keeps a recipe per calling
+// script (like SET_ENTITY_INVINCIBLE, asi/vimenu_asi.cpp owner_ledger) is not known.
+inline constexpr nat::native add_recipe = {"_ADD_VEHICLE_RECIPE", 0xF8D9720AB9633C40ull, 0x04A7E390u, 3, 0, "0xA59181FFDB0364A6.ysc.cs:72000"};
+inline constexpr nat::native remove_recipe = {"_REMOVE_VEHICLE_RECIPE", 0xBAF45734DD937C4Eull, 0x04A8CF40u, 3, 0, "0x6F5A59B0B9E4FBBE.ysc.cs:33140"};
+inline constexpr nat::native recipe_bit = {"_IS_VEHICLE_RECIPE_BIT_SET", 0x49332DB0E89E355Eull, 0x04A86BE0u, 3, 1, "shared.ysc.cs:5225620"};
+inline constexpr nat::native recipe_avail = {"_IS_RECIPE_AVAILABLE_FOR_VEHICLE", 0x2A3EF9B7C56C783Aull, 0x04A89070u, 3, 1, "shared.ysc.cs:2262475"};
+// 0x2D3301DFFC5A2B99 (name inferred-medium) sits between STOP_PLAYBACK_RECORDED_VEHICLE and TASK_*; the scripts mostly
+// call it beside the alarm natives (0x6823303D69F9EE39.ysc.cs:241131 after IS_VEHICLE_ALARM_ACTIVATED,
+// 0x03A7BC8409368B54.ysc.cs:137917 with SET_VEHICLE_ALARM(v, 0)), so it may not be about neons at all. Low confidence.
+inline constexpr nat::native neon_suppress = {"SUPPRESS_NEONS_ON_VEHICLE", 0x2D3301DFFC5A2B99ull, 0x04A959E0u, 3, 0, "0x6823303D69F9EE39.ysc.cs:241131"};
+
+// The log (set by asi/vimenu_asi.cpp): one line per styling action, what was called and what was read back.
+inline void (*g_log)(const char *) = nullptr;
+inline void vlog(const std::string &s) { if (g_log) g_log(("vimenu: vehicle look: " + s).c_str()); }
+inline std::string recipe_text(uint32_t h) {
+    char b[16];
+    sprintf_s(b, "%08X", h);
+    const int i = recipe_index(h);
+    return i >= 0 ? std::string(data::recipes[i].name) + " (" + b + ")" : std::string(b);
+}
+
+// Look changes go one at a time, 0.5 s apart, each with its read-back.
 struct look_req { ent v; uint32_t hash; bool add; };
 inline std::deque<look_req> g_look_q;
 inline DWORD g_look_next = 0;
@@ -366,24 +383,37 @@ inline void queue_look(ent v, uint32_t hash, bool add) {
 }
 inline void looks_tick() {
     if (g_look_q.empty() || g_look_busy || GetTickCount() < g_look_next) return;
-    if (!exp_on()) { g_look_q.clear(); return; }
     const look_req q = g_look_q.front();
     g_look_q.pop_front();
-    g_look_next = GetTickCount() + 2600;
+    g_look_next = GetTickCount() + 500;
+    std::string did;
     if (!q.add) {
-        fire("_REMOVE_VEHICLE_RECIPE", {q.v.a, q.v.b, q.hash});
+        fire_n(&remove_recipe, {q.v.a, q.v.b, q.hash}, false);
         record_look(q.v, q.hash, false);
-        return;
+        did = "_REMOVE_VEHICLE_RECIPE(vehicle, " + recipe_text(q.hash) + ")";
+    } else {
+        // One of a group at a time: what this menu put on from the same group comes off first.
+        const int ri = recipe_index(q.hash);
+        for (uint32_t h : std::vector<uint32_t>(applied(q.v))) {
+            const int li = recipe_index(h);
+            if (h != q.hash && ri >= 0 && li >= 0 && std::strcmp(data::recipes[ri].group, data::recipes[li].group) == 0) {
+                fire_n(&remove_recipe, {q.v.a, q.v.b, h}, false);
+                did += "_REMOVE_VEHICLE_RECIPE(vehicle, " + recipe_text(h) + "), then ";
+            }
+        }
+        fire_n(&add_recipe, {q.v.a, q.v.b, q.hash}, false);
+        record_look(q.v, q.hash, true);
+        did += "_ADD_VEHICLE_RECIPE(vehicle, " + recipe_text(q.hash) + ")";
     }
     g_look_busy = true;
-    ask("_IS_RECIPE_AVAILABLE_FOR_VEHICLE", {q.v.a, q.v.b, q.hash}, [q](bool ok, const uint64_t *r) {
-        g_look_busy = false;
-        if (ok && (r[0] & 1)) {
-            fire("_ADD_VEHICLE_RECIPE", {q.v.a, q.v.b, q.hash});
-            record_look(q.v, q.hash, true);
-        } else {
-            note("This vehicle does not offer this option.");
-        }
+    ask_n(&recipe_bit, {q.v.a, q.v.b, q.hash}, [q, did](bool ok, const uint64_t *r) {
+        const int bit = ok ? static_cast<int>(r[0] & 0xFF) : -1;
+        ask_n(&recipe_avail, {q.v.a, q.v.b, q.hash}, [did, bit](bool ok2, const uint64_t *r2) {
+            g_look_busy = false;
+            const int av = ok2 ? static_cast<int>(r2[0] & 0xFF) : -1;
+            vlog(did + "; read back: 0x49332DB0E89E355E " + (bit < 0 ? std::string("?") : std::to_string(bit)) +
+                 ", 0x2A3EF9B7C56C783A " + (av < 0 ? std::string("?") : std::to_string(av)));
+        });
     });
 }
 
@@ -393,7 +423,7 @@ inline void recipe_list(std::vector<item> &v, const char *label, const char *des
     if (ids.empty()) return; // no look data
     std::vector<std::string> opts = {"Stock"};
     for (int i : ids) opts.push_back(data::recipes[i].label);
-    item it = vm::list(label, std::string(desc) + vm::exp_note, index, opts, [ids, index, group] {
+    item it = vm::list(label, std::string(desc) + " (The game's own look recipe; not every vehicle may take it.)", index, opts, [ids, index, group] {
         const ent c = car();
         if (!c.ok()) return;
         if (*index == 0) {
@@ -405,7 +435,7 @@ inline void recipe_list(std::vector<item> &v, const char *label, const char *des
         }
         queue_look(c, recipe_hashes()[ids[static_cast<size_t>(*index - 1)]], true);
     });
-    it.enabled = in_car() && exp_on();
+    it.enabled = in_car();
     v.push_back(it);
 }
 
@@ -876,7 +906,7 @@ struct options {
     int primary = 0, secondary = 0, premix = 0, styling = 0, ambient = 0, tint = 0, neon = 0;
     bool rainbow = false, rainbow_neon = false;
     float rainbow_secs = 3.0f;
-    bool neon_off = false, fullbeam = false, interior = false;
+    bool neon_on = false, fullbeam = false, interior = false;
     int lights = 0;
     bool bp_tyres = false, drift_tyres = false;
     bool extra_off[15] = {};
@@ -900,13 +930,13 @@ struct sticky {
         if (want && cur.ok() && GetTickCount() >= next) { apply(cur); on = cur; next = GetTickCount() + every; }
     }
 };
-inline sticky s_god, s_clean, s_engine, s_power, s_fuel, s_freeze, s_invis, s_drift, s_nocap, s_fly, s_neon, s_beam, s_interior;
+inline sticky s_god, s_clean, s_engine, s_power, s_fuel, s_freeze, s_invis, s_drift, s_nocap, s_fly, s_beam, s_interior;
 
 // A vehicle that is gone: nothing may be called on it any more.
 inline ent g_pv;
 inline void forget(ent v) {
     if (!v.ok()) return;
-    for (sticky *s : {&s_god, &s_clean, &s_engine, &s_power, &s_fuel, &s_freeze, &s_invis, &s_drift, &s_nocap, &s_fly, &s_neon, &s_beam, &s_interior})
+    for (sticky *s : {&s_god, &s_clean, &s_engine, &s_power, &s_fuel, &s_freeze, &s_invis, &s_drift, &s_nocap, &s_fly, &s_beam, &s_interior})
         if (s->on == v) { s->on = {}; s->next = 0; }
     if (g_pv == v) g_pv = {};
     if (g_spawn.last == v) g_spawn.last = {};
@@ -1088,8 +1118,6 @@ inline void tick() {
                  [](ent v) { fire("SET_VEHICLE_FRICTION_OVERRIDE", {v.a, v.b, f32(1.0f)}, true); });
     s_nocap.step(o.no_cap && exp_on(), c, 2000, [](ent v) { fire("SET_ENTITY_MAX_SPEED", {v.a, v.b, f32(1000.0f)}); },
                  [](ent v) { fire("SET_ENTITY_MAX_SPEED", {v.a, v.b, f32(500.01f)}, true); });
-    s_neon.step(o.neon_off && exp_on(), c, 3000, [](ent v) { fire("SUPPRESS_NEONS_ON_VEHICLE", {v.a, v.b, 1}); },
-                [](ent v) { fire("SUPPRESS_NEONS_ON_VEHICLE", {v.a, v.b, 0}, true); });
     s_beam.step(o.fullbeam && exp_on(), c, 3000, [](ent v) { fire("SET_VEHICLE_FULLBEAM", {v.a, v.b, 1}); },
                 [](ent v) { fire("SET_VEHICLE_FULLBEAM", {v.a, v.b, 0}, true); });
     s_interior.step(o.interior && exp_on(), c, 3000, [](ent v) { fire("SET_VEHICLE_INTERIORLIGHT", {v.a, v.b, 1}); },
@@ -1135,7 +1163,7 @@ inline void tick() {
         });
     }
     // Rainbow paint / neon: the next colour every few seconds.
-    if ((o.rainbow || o.rainbow_neon) && c.ok() && exp_on() && now >= g_rainbow_next && g_look_q.empty()) {
+    if ((o.rainbow || o.rainbow_neon) && c.ok() && now >= g_rainbow_next && g_look_q.empty()) {
         g_rainbow_next = now + static_cast<DWORD>(std::max(2.6f, o.rainbow_secs) * 1000.0f);
         const std::vector<int> paints = recipes_in("Primary Paint"), neons = recipes_in("Neon");
         ++g_rainbow_i;
@@ -1192,14 +1220,14 @@ inline void page_vopt(std::vector<item> &v, bool p, bool x) {
                            [] { wash(car()); note("Vehicle washed."); }, c));
     v.push_back(vm::button("Cycle Seat", "Moves you to the next free seat, and back round to the driver's seat after the last one. "
                            "Seats somebody else is in are skipped.", [] { g_seat.start(); }, c));
-    v.push_back(vm::sub("Modifications", "The styling packs this vehicle can take, and window tint (Experimental).", P_MODS));
-    v.push_back(vm::sub("Colours", "Paint this vehicle (Experimental).", P_COLOURS));
-    v.push_back(vm::sub("Liveries", "Pick one of the paint jobs this vehicle came with.", P_LIVERIES));
-    v.push_back(vm::sub("Extras", "Switch the optional parts this vehicle was built with on and off (Experimental).", P_EXTRAS));
-    v.push_back(vm::sub("Neon Lights", "Underglow colour, and the neons on or off (Experimental).", P_NEON));
+    v.push_back(vm::sub("Modifications", "The game's styling packs and window tint for this vehicle.", P_MODS));
+    v.push_back(vm::sub("Colours", "Paint this vehicle with the game's paint recipes.", P_COLOURS));
+    v.push_back(vm::sub("Liveries", "Not in this game: GTA VI has no livery setter.", P_LIVERIES));
+    v.push_back(vm::sub("Extras", "Not in this game: GTA VI has no vehicle extras setter.", P_EXTRAS));
+    v.push_back(vm::sub("Neon Lights", "Neon colour, and the neons on or off.", P_NEON));
     v.push_back(vm::sub("Headlights", "Lights mode, full beam, interior light.", P_LIGHTS));
     v.push_back(vm::sub("Wheels & Tyres", "Bulletproof tyres and drift tyres.", P_WHEELS));
-    v.push_back(vm::sub("Licence Plate", "Change what the plate says and which style it uses.", P_PLATE));
+    v.push_back(vm::sub("Licence Plate", "Not in this game: GTA VI has no plate text or style setter.", P_PLATE));
     v.push_back(vm::sub("Doors", "Open, close and remove this vehicle's doors.", P_DOORS));
     v.push_back(vm::sub("Windows", "Roll the windows up and down, or smash them.", P_WINDOWS));
     std::vector<std::string> dirt = {"Spotless"};
@@ -1388,31 +1416,63 @@ inline void page_colours(std::vector<item> &v, bool p, bool x) {
     recipe_list(v, "Primary Colour", "The main body colour.", "Primary Paint", &o.primary);
     recipe_list(v, "Secondary Colour", "The second body colour.", "Secondary Paint", &o.secondary);
     recipe_list(v, "Premix Colour", "The game's ready-mixed paints.", "Premix Paint", &o.premix);
-    v.push_back(vm::check("Rainbow Paint", std::string("Cycles the primary colours.") + vm::exp_note, &o.rainbow, {}, x));
+    (void)x;
+    v.push_back(vm::check("Rainbow Paint", "Cycles the primary colours.", &o.rainbow, [] {
+        vlog(std::string("Rainbow Paint ") + (o.rainbow ? "on: a primary paint recipe added every few seconds" : "off"));
+    }, in_car()));
     v.push_back(vm::fslider("Rainbow Speed (s)", "Seconds per colour (the game needs at least 2.6).", &o.rainbow_secs, 2.6f, 10.0f, 0.5f));
 }
 
+// Not in this game: no SET_VEHICLE_EXTRA on this build. 0xADABD80B915ED8C2 (called SET_VEHICLE_EXTRA here before) sorts
+// among the A... vehicle natives, and the scripts pass it (vehicle, 0..11, 1) right after _CLEAR_VEHICLE_TASKS
+// (0x01DEF83E0F656A0F.ysc.cs:14355-14366): no evidence it is about extras, so it is no longer called.
+inline void not_in_game(std::vector<item> &v, const char *what) {
+    v.push_back(vm::button("Not In This Game", std::string("GTA VI has no way for scripts to change ") + what + ". The game's looks are recipes: see Colours, Modifications and Neon Lights.", {}, false));
+}
 inline void page_extras(std::vector<item> &v, bool p, bool x) {
-    (void)p;
-    const bool c = in_car();
-    need_car_item(v);
-    for (int i = 1; i <= 14; ++i) {
-        item it = vm::check("Extra #" + std::to_string(i), "Switch this extra off (ticked) or on. The game does not name its extras, so try it and see.",
-                            &o.extra_off[i], [i] {
-            const ent cc = car();
-            fire("SET_VEHICLE_EXTRA", {cc.a, cc.b, i64(i), b64(o.extra_off[i])});
-        }, c && x);
-        v.push_back(it);
-    }
+    (void)p; (void)x;
+    not_in_game(v, "a vehicle's extras");
 }
 
+// Neon Lights: the colour is a recipe (the Neon group). The on/off is 0x2D3301DFFC5A2B99 (SUPPRESS_NEONS_ON_VEHICLE, an
+// inferred name, low confidence: see neon_suppress): on = not suppressed (0) plus a neon colour recipe, off = suppressed
+// (1) and this menu's neon recipe taken off. Fired once per change, never held.
+inline void neon_changed() {
+    const ent c = car();
+    if (!c.ok()) return;
+    fire_n(&neon_suppress, {c.a, c.b, o.neon_on ? 0ull : 1ull}, false);
+    const std::vector<int> neons = recipes_in("Neon");
+    std::string what = std::string("Neon Lights ") + (o.neon_on ? "on: SUPPRESS_NEONS_ON_VEHICLE(vehicle, 0)" : "off: SUPPRESS_NEONS_ON_VEHICLE(vehicle, 1)");
+    if (o.neon_on && !neons.empty()) {
+        bool have = false;
+        for (uint32_t h : applied(c)) {
+            const int ri = recipe_index(h);
+            have |= ri >= 0 && std::strcmp(data::recipes[ri].group, "Neon") == 0;
+        }
+        if (!have) {
+            const int pick = o.neon > 0 && o.neon <= static_cast<int>(neons.size()) ? neons[static_cast<size_t>(o.neon - 1)] : neons[0];
+            queue_look(c, recipe_hashes()[static_cast<size_t>(pick)], true);
+            what += ", then a neon colour recipe";
+        }
+    } else if (!o.neon_on) {
+        for (uint32_t h : applied(c)) {
+            const int ri = recipe_index(h);
+            if (ri >= 0 && std::strcmp(data::recipes[ri].group, "Neon") == 0) queue_look(c, h, false);
+        }
+        o.rainbow_neon = false;
+    }
+    vlog(what + " (no read-back exists for it)");
+}
 inline void page_neon(std::vector<item> &v, bool p, bool x) {
-    (void)p;
+    (void)p; (void)x;
     status_item(v);
     need_car_item(v);
+    v.push_back(vm::check("Neon Lights", "Neons on (with the colour below) or off. The on/off native's name is a guess from the game's code.",
+                          &o.neon_on, neon_changed, in_car()));
     recipe_list(v, "Neon Colour", "What colour the neons glow.", "Neon", &o.neon);
-    v.push_back(vm::check("Neons Off", std::string("Switches this vehicle's neons off.") + vm::exp_note, &o.neon_off, {}, x));
-    v.push_back(vm::check("Rainbow Neon", std::string("Cycles the neon colours.") + vm::exp_note, &o.rainbow_neon, {}, x));
+    v.push_back(vm::check("Rainbow Neon", "Cycles the neon colours.", &o.rainbow_neon, [] {
+        vlog(std::string("Rainbow Neon ") + (o.rainbow_neon ? "on: a neon recipe added every few seconds" : "off"));
+    }, in_car()));
 }
 
 inline void page_lights(std::vector<item> &v, bool p, bool x) {
@@ -1439,6 +1499,7 @@ inline void page_wheels(std::vector<item> &v, bool p, bool x) {
     }, c && !o.god));
     v.push_back(vm::check("Drift Tyres", std::string("Low grip tyres that make the back end step out (grip from Handling, Drift Grip).") + vm::exp_note,
                           &o.drift_tyres, {}, c && x));
+    v.push_back(vm::button("Rims, Wheel Type, Tyre Smoke: Not In This Game", "GTA VI has no wheel, rim or tyre smoke setter for scripts.", {}, false));
 }
 
 inline bool g_lock_cur = false;
@@ -1551,19 +1612,14 @@ inline void page_spawn_list(std::vector<item> &v, bool p, bool x) {
 // - by force: the base model plus the force's recipes (the recipe combinations the game lists in its tint table,
 //   common/00449000.xml), added after the spawn with _ADD_VEHICLE_RECIPE like the Mod Shop looks.
 namespace em = vx::vi::vehicle::emergency;
-// 0 without emergency_data.hpp (the stubs' one empty entry is not shown).
-inline int force_count() { return VI_HAVE_EMERGENCY_DATA ? static_cast<int>(sizeof(em::forces) / sizeof(em::forces[0])) : 0; }
-inline int style_count() { return VI_HAVE_EMERGENCY_DATA ? static_cast<int>(sizeof(em::styles) / sizeof(em::styles[0])) : 0; }
-inline int pset_count() { return VI_HAVE_EMERGENCY_DATA ? static_cast<int>(sizeof(em::police_sets) / sizeof(em::police_sets[0])) : 0; }
 inline int g_force = 0;
 inline void page_spawn_police(std::vector<item> &v, bool p, bool x) {
     status_item(v);
     v.push_back(vm::button("Police Car For This Area", std::string("The police car the game would send here: your jurisdiction's police vehicle set, its model "
                            "and style chosen by the game (the way its own scripts spawn police cars).") + vm::exp_note,
                            [] { g_spawn.start_area_police(); }, p && x && g_spawn.step == 0));
-    if (pset_count() > 0)
-        v.push_back(vm::sub("Police Vehicle Sets (game data)", "Every jurisdiction's police vehicle set from the game's dispatch data; the game picks the model and style.", P_SPAWN_PSETS));
-    for (int i = 0; i < force_count(); ++i) {
+    v.push_back(vm::sub("Police Vehicle Sets (game data)", "Every jurisdiction's police vehicle set from the game's dispatch data; the game picks the model and style.", P_SPAWN_PSETS));
+    for (int i = 0; i < static_cast<int>(sizeof(em::forces) / sizeof(em::forces[0])); ++i) {
         item it = vm::button(em::forces[i], std::string("Vehicles styled for ") + em::forces[i] + " (base model + the force's recipes).",
                              [i] { g_force = i; open_page(P_SPAWN_FORCE); });
         it.right = "\xE2\x86\x92";
@@ -1572,10 +1628,8 @@ inline void page_spawn_police(std::vector<item> &v, bool p, bool x) {
 }
 inline void page_spawn_force(std::vector<item> &v, bool p, bool x) {
     status_item(v);
-    if (g_force < 0 || g_force >= force_count()) return;
     const char *force = em::forces[g_force];
-    for (int i = 0; i < style_count(); ++i) {
-        const auto &st = em::styles[i];
+    for (const auto &st : em::styles) {
         if (std::strcmp(st.force, force) != 0) continue;
         const uint64_t id = st.id;
         const std::string label = std::string(force) + " " + st.label;
@@ -1589,8 +1643,7 @@ inline void page_spawn_force(std::vector<item> &v, bool p, bool x) {
 inline void page_spawn_psets(std::vector<item> &v, bool p, bool x) {
     status_item(v);
     int n = 0;
-    for (int i = 0; i < pset_count(); ++i) {
-        const auto &ps = em::police_sets[i];
+    for (const auto &ps : em::police_sets) {
         char b[64];
         sprintf_s(b, "Police Set %d (%08X)", ++n, ps.set);
         const uint32_t set = ps.set;
@@ -2000,12 +2053,12 @@ inline bool reg_pages = [] {
     reg(P_VOPT, "Vehicle Options", page_vopt);
     reg(P_MODS, "Vehicle Modifications", page_mods);
     reg(P_COLOURS, "Vehicle Colours", page_colours);
-    reg(P_LIVERIES, "Vehicle Liveries", [](std::vector<item> &v, bool, bool) { nothing_here(v); });
+    reg(P_LIVERIES, "Vehicle Liveries", [](std::vector<item> &v, bool, bool) { not_in_game(v, "a vehicle's livery"); });
     reg(P_EXTRAS, "Vehicle Extras", page_extras);
     reg(P_NEON, "Vehicle Neon Lights", page_neon);
     reg(P_LIGHTS, "Vehicle Headlights", page_lights);
     reg(P_WHEELS, "Vehicle Wheels & Tyres", page_wheels);
-    reg(P_PLATE, "Vehicle Licence Plate", [](std::vector<item> &v, bool, bool) { nothing_here(v); });
+    reg(P_PLATE, "Vehicle Licence Plate", [](std::vector<item> &v, bool, bool) { not_in_game(v, "the plate's text or style"); });
     reg(P_DOORS, "Vehicle Doors", [](std::vector<item> &v, bool, bool) { page_doors(v, 0); });
     reg(P_WINDOWS, "Vehicle Windows", [](std::vector<item> &v, bool, bool x) { page_windows(v, 0, x); });
     reg(P_GOD, "Vehicle God Mode Options", page_god);

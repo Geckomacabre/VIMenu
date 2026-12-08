@@ -27,6 +27,10 @@ namespace vm = vx::vmenu;
 
 constexpr const char *version = "0.4";
 
+// The log (set by asi/vimenu_asi.cpp, as vi_vehicle's): "vimenu: ..." lines for in-game tests.
+inline void (*g_log)(const char *) = nullptr;
+inline void wlog(const std::string &s) { if (g_log) g_log(("vimenu: " + s).c_str()); }
+
 // ---------------------------------------------------------------- natives
 
 // By name from natives.hpp, then natives_more.hpp (cached).
@@ -253,6 +257,7 @@ struct settings_t {
     int lapse_speed = 10;
     float bullet_scale = 0.35f;
     int cycle_secs = 120;
+    bool pc_clock = false; // Follow PC Clock (idea from ViceHook, MIT)
     // Prop Spawner
     bool prop_frozen = true, prop_snap = true;
     float prop_dist = 4.0f;
@@ -296,11 +301,11 @@ inline std::string settings_text() {
               "Coordinates=%d\nExperimental=%d\nTimelapseSpeed=%d\nBulletTimeScale=%.2f\nCycleSeconds=%d\nPropFrozen=%d\n"
               "PropSnap=%d\nPropDistance=%.1f\nPropStep=%d\nCamSpeed=%.1f\nCamSensitivity=%.1f\nCamFov=%.1f\nCamInvert=%d\n"
               "KeyframeSeconds=%.1f\nKeyframeBlend=%d\nKeyframeLoop=%d\nKeyframeStay=%d\nDevHandles=%d\nDevModels=%d\n"
-              "DevTicks=%d\nAutoSave=%d\n",
+              "DevTicks=%d\nAutoSave=%d\nFollowPcClock=%d\n",
               vm::g.right_side, S.speedo, S.speedo_pos, S.location, S.clock, S.forecast, S.theme, g_m.show_coords,
               g_m.experimental, S.lapse_speed, S.bullet_scale, S.cycle_secs, S.prop_frozen, S.prop_snap, S.prop_dist,
               S.prop_step, S.cam_speed, S.cam_sens, S.cam_fov, S.cam_invert, S.key_secs, S.key_blend, S.key_loop, S.key_stay,
-              S.dev_handles, S.dev_models, S.dev_ticks, S.autosave);
+              S.dev_handles, S.dev_models, S.dev_ticks, S.autosave, S.pc_clock);
     std::string s = b;
     for (size_t i = 0; i < S.recent.size(); ++i)
         s += "Recent=" + hex64(S.recent[i]) + "|" + (i < S.recent_names.size() ? S.recent_names[i] : std::string()) + "\n";
@@ -362,6 +367,7 @@ inline void load_settings() {
         else if (!std::strcmp(k, "DevModels")) S.dev_models = iv != 0;
         else if (!std::strcmp(k, "DevTicks")) S.dev_ticks = iv != 0;
         else if (!std::strcmp(k, "AutoSave")) S.autosave = iv != 0;
+        else if (!std::strcmp(k, "FollowPcClock")) S.pc_clock = iv != 0;
         else if (!std::strcmp(k, "Recent") && S.recent.size() < 30) {
             char *bar = std::strchr(v, '|');
             if (bar) *bar = 0;
@@ -424,6 +430,8 @@ struct world_state {
     float rain = -1.0f;
     int unnamed = 0;
     held h_blackout;
+    held h_pc_clock;            // Follow PC Clock's SET_CLOCK_TIME, held
+    int pc_h = -1, pc_m = -1;   // the PC time it holds now (logged when it changes)
 };
 inline world_state W;
 inline constexpr float game_speeds[] = {1.0f, 0.75f, 0.5f, 0.25f, 0.1f};
@@ -458,6 +466,27 @@ inline void world_tick() {
     const DWORD now = GetTickCount();
     // Blackout: the far city lights off, asked again every 2 s (the game may switch them back).
     W.h_blackout.set(N("_DISABLE_FAR_ARTIFICIAL_LIGHTS"), W.blackout == 1, {1}, 2000);
+    // Follow PC Clock (idea from ViceHook, MIT; ViceHook sets the clock from GetLocalTime every tick): the game clock
+    // held at the PC's hour and minute with SET_CLOCK_TIME(h, m, 0, 0) (named in natives.hpp, 4 slots, as Set Time
+    // calls it; not async, not kept per script), asked again every 500 ms and restarted when the minute changes. Seconds
+    // stay 0 so the call (and its log line) changes once a minute, not every second. It wins over Set Time, Preset
+    // Time and Time-lapse while on (Time-lapse is switched off with it). Saved in VIMenu-World.ini (FollowPcClock).
+    {
+        SYSTEMTIME t;
+        GetLocalTime(&t);
+        const bool on = S.pc_clock && g_me.have;
+        W.h_pc_clock.set(N("SET_CLOCK_TIME"), on, {static_cast<uint64_t>(t.wHour), static_cast<uint64_t>(t.wMinute), 0, 0}, 500);
+        if (on && (t.wHour != W.pc_h || t.wMinute != W.pc_m)) {
+            W.pc_h = t.wHour;
+            W.pc_m = t.wMinute;
+            g_clock.hour = t.wHour;
+            g_clock.minute = t.wMinute;
+            char b[96];
+            sprintf_s(b, "follow PC clock: game clock set to %02d:%02d (PC time)", t.wHour, t.wMinute);
+            wlog(b);
+        }
+        if (!on) W.pc_h = W.pc_m = -1;
+    }
     if (W.lapse && now >= W.lapse_next) {
         W.lapse_next = now + 250;
         // lapse_speed game minutes per real second, a quarter of it every 250 ms.
@@ -1372,6 +1401,12 @@ inline void page_world(std::vector<vm::item> &v, bool p, bool) {
                          "have frozen it.", &W.preset, pl, [] { set_clock(time_presets[W.preset].h, time_presets[W.preset].m); }));
     v.push_back(vm::check("Freeze Time", "Holds the clock where it is. The weather carries on changing.", &g_m.clock_paused,
                           [] { call("PAUSE_CLOCK", args().i(g_m.clock_paused ? 1 : 0).i(0)); }, p));
+    // Idea from ViceHook, MIT (our own: world_tick holds SET_CLOCK_TIME at the PC's hour and minute).
+    v.push_back(vm::check("Follow PC Clock", "The game clock shows your PC's time, minute by minute (it wins over Set Time and "
+                          "Preset Time while on; Time-lapse goes off). Saved with your settings.", &S.pc_clock, [] {
+        if (S.pc_clock) W.lapse = false;
+        wlog(S.pc_clock ? "follow PC clock on" : "follow PC clock off: the game clock runs on from here");
+    }, p));
     v.push_back(vm::list("Blackout", "City Lights Out switches off the city's far lights (this build has no native for the near and "
                          "vehicle lights).", &W.blackout, {"Off", "City Lights Out"}, [] {
         if (W.blackout == 0) call("_DISABLE_FAR_ARTIFICIAL_LIGHTS", args().i(0));
@@ -1384,8 +1419,10 @@ inline void page_world(std::vector<vm::item> &v, bool p, bool) {
         else if (W.cycle == 1) call("SET_RANDOM_WEATHER_TYPE", args().i(1).i(1));
     }));
     v.push_back(vm::button("Reset To Dynamic Weather", "Hands the weather back to the game's own cycle.", [] { dynamic_weather(); }, p));
-    v.push_back(vm::button("Reset To Dynamic Time", "Lets the clock run again: unfreezes it, stops the time-lapse and puts the game "
-                           "speed back to normal.", [] {
+    v.push_back(vm::button("Reset To Dynamic Time", "Lets the clock run again: unfreezes it, stops the time-lapse and Follow PC Clock "
+                           "and puts the game speed back to normal.", [] {
+        if (S.pc_clock) wlog("follow PC clock off (Reset To Dynamic Time)");
+        S.pc_clock = false;
         g_m.clock_paused = false;
         call("PAUSE_CLOCK", args().i(0).i(0));
         W.lapse = false;
@@ -1397,7 +1434,9 @@ inline void page_world(std::vector<vm::item> &v, bool p, bool) {
 }
 
 inline void page_world_more(std::vector<vm::item> &v, bool p, bool x) {
-    v.push_back(vm::check("Time-lapse", "Winds the clock forward fast.", &W.lapse, {}, p));
+    v.push_back(vm::check("Time-lapse", "Winds the clock forward fast (Follow PC Clock goes off).", &W.lapse, [] {
+        if (W.lapse && S.pc_clock) { S.pc_clock = false; wlog("follow PC clock off (Time-lapse on)"); }
+    }, p));
     v.push_back(vm::islider("Time-lapse Speed (game minutes per second)", "", &S.lapse_speed, 1, 120, 1));
     v.push_back(vm::button("Hour +1", "", [] { call("ADD_TO_CLOCK_TIME", args().i(1).i(0).i(0)); }, p));
     v.push_back(vm::button("Hour -1", "", [] { call("ADD_TO_CLOCK_TIME", args().i(23).i(0).i(0)); }, p));

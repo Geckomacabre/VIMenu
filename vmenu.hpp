@@ -222,7 +222,7 @@ inline const char *title(int page) {
     case OUTFITS: return "Outfits";
     case VEH_LIST: return vehicle_categories[g.veh_cat];
     case OBJECTS: return "Object Spawner";
-    case CHEATS: return "Cheats & Money";
+    case CHEATS: return "Cheat Codes";
     case OBJ_LIST: return object_categories[g.obj_cat];
     case POLICE: return "VX Patrol";
     case POLICE_PROBES: return "VX Patrol: Probes";
@@ -269,14 +269,21 @@ inline std::vector<item> build(int page) {
         }
         g.noclip_wanted = g_noclip.on;
         v.push_back(check("No Clip", noclip_help, &g.noclip_wanted, [] { g_noclip.set(g.noclip_wanted); }, p));
-        v.push_back(sub("Money & Cheats", "Add Money ($250,000) and the game's other cheat codes, entered for you.", CHEATS));
+        // With the Money module (vi_money.hpp, page 1100) its "Money & Cheats" entry holds Add Money and links here.
+        if (!ext_pages().count(1100))
+            v.push_back(sub("Money & Cheats", "Add Money ($250,000) and the game's other cheat codes, entered for you.", CHEATS));
+        v.push_back(check("Controller Controls The Menu", "On: RB + D-pad Right opens the menu too, and the D-pad, A and B drive it "
+                          "(the game gets no controller input while it is open). Off: only the keyboard drives it and the controller "
+                          "keeps playing. Takes effect at once; saved in vimenu.ini.",
+                          &g_pad_menu, [] { if (g_save_pad_menu) g_save_pad_menu(); }));
         v.push_back(sub("Classic Pages", "The earlier VX menu pages: cheats & money, outfits, camera, old spawners.", CLASSIC));
         if (police::S.enabled)
             v.push_back(sub("VX Patrol (Police)", "Go on duty: calls, traffic stops, arrests.", POLICE));
         break;
     }
     case CLASSIC:
-        v.push_back(sub("Cheats & Money", "The game's own cheat codes, entered for you (Add Money among them).", CHEATS));
+        if (!ext_pages().count(1100))
+            v.push_back(sub("Cheats & Money", "The game's own cheat codes, entered for you (Add Money among them).", CHEATS));
         v.push_back(sub("Outfits", "Save and restore Jason's and Lucia's outfits, spawn characters in their outfits.", OUTFITS));
         v.push_back(sub("Camera", "First person (experimental).", CAMERA));
         v.push_back(sub("Player Options (classic)", "God mode, wanted level, visibility and more.", PLAYER));
@@ -591,23 +598,14 @@ inline std::vector<item> build(int page) {
         const bool press_ok = g_can_press_pad || x;
         v.push_back(button("How it works", "Take your phone out first (or turn on the option below), then pick a cheat: the menu closes and the "
                            "code is pressed for you (LB+RB held, then the D-pad), on a controller or the keyboard. A cheat works "
-                           "once the game has unlocked cheats in your save: Check Money & Cheats says whether it has.", {}, false));
+                           "once the game has unlocked cheats in your save: Check Cheats Unlocked says whether it has.", {}, false));
         if (!g_cheat.note.empty())
             v.push_back(button("Status: " + g_cheat.note, "", {}, false));
         if (!g_money.note.empty())
-            v.push_back(button("Money: " + g_money.note, "", {}, false));
-        for (const auto &c : cheats) {
-            if (std::strcmp(c.name, "playercash") != 0) continue;
-            const char *seq = c.seq;
-            const char *label = c.label;
-            v.push_back(button("Add Money ($250,000)", std::string("The game's own money cheat (LB+RB + ") + c.seq +
-                               "), entered for you. Take the phone out first.",
-                               [seq, label] { g.open = false; g_cheat.start(seq, label); }, press_ok && g_cheat.step < 0));
-        }
-        v.push_back(button("Check Money & Cheats", "Reads whether cheats are unlocked in your save (the unlock the game's cheat "
-                           "script checks) and the cash your ped carries.", [] { g_money.start(); }, p));
-        v.push_back(button("Max Ped Cash ($65,535)", std::string("Sets the cash your ped carries (SET_PED_MONEY). It may be loot cash "
-                           "only, not your balance: check the HUD.") + exp_note, [] { max_ped_money(); }, p && x));
+            v.push_back(button("Check: " + g_money.note, "", {}, false));
+        // Money (Add Money, the balance, pickups) is on the Money & Cheats page (vi_money.hpp), which links here.
+        v.push_back(button("Check Cheats Unlocked", "Reads whether cheats are unlocked in your save (the unlock the game's cheat "
+                           "script checks).", [] { g_money.start(); }, p));
         v.push_back(check("Take The Phone Out First", "Presses D-pad up before the code (a guess: it may not be the phone button).",
                           &g_cheat.phone_first));
         for (const auto &c : cheats) {
